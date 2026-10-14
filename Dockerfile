@@ -1,17 +1,18 @@
-FROM python:3.9-slim
+FROM ros:humble-ros-base
 
-WORKDIR /app
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3-colcon-common-extensions python3-pytest \
+ && rm -rf /var/lib/apt/lists/*
 
-# Install dependencies
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+WORKDIR /ws
+COPY src src
+RUN . /opt/ros/humble/setup.sh && colcon build --event-handlers console_direct+ 
 
-# Copy project files
-COPY . .
+COPY scripts scripts
+COPY docker/entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh scripts/*.sh
 
-# Set environment variables
-ENV PYTHONPATH=/app
-ENV PORT=8000
-
-# Run the application using python -m to ensure the package is recognized
-CMD python -m uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+ENV ROBOTS=18 PORT=8080
+EXPOSE 8080
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["ros2", "launch", "battery_swarm", "swarm.launch.py"]

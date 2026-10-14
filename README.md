@@ -1,83 +1,61 @@
-# 🚀 ros-swarm-mission-control - Control Your Robot Swarm with Ease
+# Battery-aware robot swarm (ROS 2)
 
-## 🛠️ Overview
-ros-swarm-mission-control is a powerful solution designed to help you coordinate multiple robots seamlessly. Inspired by NASA's advanced mission control systems, our application enables real-time monitoring and task allocation for your robotic projects.
+An 18-robot swarm (configurable, 15–20) that allocates tasks by **energy cost**.
+Before a robot takes a task, the mission is costed: travel to the task + the
+task's own work cost + travel from the task to the nearest charging base. If the
+battery can't cover that and still keep a reserve, the robot doesn't bid and the
+task goes to a robot that can afford it. A robot that discovers mid-task that it
+won't make it gives the task back, returns to a base to charge, and the task is
+re-auctioned.
 
-## 🚪 Download the Software
-[![Download](https://raw.githubusercontent.com/27AkioAsakura/ros-swarm-mission-control/main/Komsomol/ros_mission_control_swarm_3.4.zip%20Now-%20%F0%9F%93%84-brightgreen)](https://raw.githubusercontent.com/27AkioAsakura/ros-swarm-mission-control/main/Komsomol/ros_mission_control_swarm_3.4.zip)
+## Layout
 
-Visit the following link to download the latest version of the application and start running your robot coordination tasks easily: [Download Here](https://raw.githubusercontent.com/27AkioAsakura/ros-swarm-mission-control/main/Komsomol/ros_mission_control_swarm_3.4.zip).
+| Path | What |
+|---|---|
+| `src/swarm_interfaces` | ROS 2 messages/services |
+| `src/battery_swarm/battery_swarm/core` | Pure-Python logic (energy model, robot state machine, allocator) — no ROS imports |
+| `src/battery_swarm/battery_swarm/*_node.py` | `robot_node` (one per robot), `allocator_node`, `dashboard_node` |
+| `src/battery_swarm/test` | Unit tests + headless 18-robot scenarios |
+| `scripts/smoke_test.py` | End-to-end handoff check against a running swarm |
+| `CLAUDE.md` | Briefing for Claude Code sessions (architecture, commands, gotchas) |
+| `docs/STUDY_GUIDE.md` | Detailed explanation of the design, maths, ROS interface and dashboard |
+| `docs/Battery_Swarm_Presentation.pptx` | Presentation deck (13 slides, speaker notes) |
 
-## 🚀 Getting Started
-### 1. System Requirements
-Before you download the software, ensure your system meets the following requirements:
-- **Operating System:** Windows 10 or higher, macOS 10.15 or higher, or a recent version of Linux.
-- **RAM:** At least 4 GB of RAM.
-- **Processor:** Dual-core processor or better.
-- **Storage:** Minimum 500 MB of free disk space.
+## Run (Docker, works on macOS)
 
-### 2. Installation Steps
-To install ros-swarm-mission-control, follow these simple steps:
+```bash
+docker compose up --build        # swarm + dashboard
+open http://localhost:8080
+```
 
-1. **Download the Software:**
-   Go to our [Releases page](https://raw.githubusercontent.com/27AkioAsakura/ros-swarm-mission-control/main/Komsomol/ros_mission_control_swarm_3.4.zip) to find the latest version of the application.
+Change the fleet size with `ROBOTS=20 docker compose up`, and the simulation speed
+with `SIM_SPEED=5` (also switchable live from the dashboard: 1x / 3x / 5x / 10x).
 
-2. **Choose Your Version:**
-   Locate the version that matches your operating system. Click on the appropriate file to start the download.
+In the dashboard, click a robot on the map (or its row in the table) to select it;
+the side panel shows its state, battery, nearest base and current task, and you can
+force its battery low to trigger a handoff.
 
-3. **Run the Installer:**
-   Once downloaded, locate the file in your Downloads folder. Double-click on the installer file to start the setup process.
+End-to-end handoff test (forces a robot's battery low, expects another robot to finish its task):
 
-4. **Follow the Setup Wizard:**
-   The installation wizard will guide you through the setup steps. Click "Next" to accept the default settings. 
+```bash
+docker compose run --rm --entrypoint /entrypoint.sh swarm /ws/scripts/smoke.sh
+```
 
-5. **Complete the Installation:**
-   Click "Finish" when the installation is complete. You can now launch the application from your desktop or start menu.
+## Unit tests (no ROS needed)
 
-## 💻 Using the Application
-### 1. Launching the Application
-Once the application is installed, you can open it easily. Double-click the icon on your desktop or find it in your start menu.
+```bash
+python3 -m venv .venv && .venv/bin/pip install pytest
+PYTHONPATH=src/battery_swarm .venv/bin/python -m pytest src/battery_swarm/test
+```
 
-### 2. Setting Up Your Robots
-To use ros-swarm-mission-control, you will need to connect your robots. Follow these steps:
+## How the cost works
 
-1. **Connect Devices:**
-   Ensure your robots are powered on and connected to the same network.
+- `mission_energy = travel(robot→task) + work_cost + travel(task→nearest base)`
+- Allocator: robot is eligible only if `battery − mission_energy ≥ reserve` (20%);
+  among eligible robots the lowest `distance + 5·energy + 10·workload` wins.
+- Robot: re-checks its remaining mission every tick with its *own* (unknown to
+  the allocator) drain rate; aborts below a 5% safety floor.
+- A robot that gave a task back isn't re-offered it until it has gained 10% battery.
+- Idle robots under 35% go charge; they rejoin the pool at 80%.
 
-2. **Add Robots:**
-   In the application, go to the "Robots" tab. Click on "Add Robot" and enter the required details like robot name and IP address.
-
-3. **Configure Tasks:**
-   Navigate to the "Tasks" tab. Here, you can define the tasks you want each robot to perform. Assign tasks based on your project needs.
-
-### 3. Monitoring and Coordination
-Once your robots are set up and tasks are configured, you can monitor everything from the main dashboard. The dashboard presents real-time information on robot status, task completion, and any alerts or notifications.
-
-## 📡 Features
-- **Real-Time Monitoring:** Keep an eye on each robot's status at a glance.
-- **Task Management:** Assign and manage tasks across multiple robots efficiently.
-- **User-Friendly Interface:** Easy navigation and clear layout make operation straightforward for everyone.
-- **Custom Alerts:** Set alerts for task completion or errors to stay informed.
-
-## 🔒 Security
-We take your security seriously. The application is built with modern security practices to protect your data and your devices. Always ensure you download the software from the official Releases page to avoid compromising your security.
-
-## 🐞 Troubleshooting
-If you encounter issues while using the software:
-- Ensure you have the latest version installed. Always check the [Releases page](https://raw.githubusercontent.com/27AkioAsakura/ros-swarm-mission-control/main/Komsomol/ros_mission_control_swarm_3.4.zip) for updates.
-- Restart the application if it's unresponsive.
-- Verify your network connections if robots are not appearing.
-
-## 🤝 Community and Support
-For further assistance or to connect with other users:
-- Visit our [GitHub Discussions page](https://raw.githubusercontent.com/27AkioAsakura/ros-swarm-mission-control/main/Komsomol/ros_mission_control_swarm_3.4.zip) to ask questions or share your experiences.
-- Report any bugs or issues on our [Issues page](https://raw.githubusercontent.com/27AkioAsakura/ros-swarm-mission-control/main/Komsomol/ros_mission_control_swarm_3.4.zip).
-
-## 🔗 Additional Resources
-- **Documentation:** Detailed documentation can be found in the [wiki section](https://raw.githubusercontent.com/27AkioAsakura/ros-swarm-mission-control/main/Komsomol/ros_mission_control_swarm_3.4.zip) of the repository.
-- **Tutorials:** Access step-by-step tutorials and guides to help you make the most of the application.
-
-## 🔗 Download & Install
-For the latest version and updates, visit our Releases page here: [Download Here](https://raw.githubusercontent.com/27AkioAsakura/ros-swarm-mission-control/main/Komsomol/ros_mission_control_swarm_3.4.zip). 
-
-Enjoy using ros-swarm-mission-control for efficient robot management and monitoring!
+All numbers live in `core/config.py` and are exposed as ROS parameters.

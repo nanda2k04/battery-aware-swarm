@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Battery Swarm</title>
+<style>
+:root{--bg:#0f1218;--panel:#181d27;--line:#262d3b;--fg:#e6e9ef;--mute:#8b94a7;--ok:#3ecf8e;--warn:#f5a623;--bad:#ef5350;--acc:#4da3ff}
+@media (prefers-color-scheme: light){:root{--bg:#f4f6fa;--panel:#fff;--line:#dde2ea;--fg:#1a2030;--mute:#667086}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif}
+header{display:flex;gap:20px;flex-wrap:wrap;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+header h1{font-size:16px;margin:0 12px 0 0}.stat b{font-size:18px;display:block}.stat span{color:var(--mute);font-size:12px}
+main{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:12px;padding:12px 16px}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.card h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);margin:0 0 8px}
+canvas{width:100%;height:auto;display:block;border-radius:6px;background:var(--bg);cursor:pointer}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{padding:3px 6px;text-align:left;border-bottom:1px solid var(--line)}th{color:var(--mute);font-weight:500;font-size:12px}
+tbody tr{cursor:pointer}tbody tr:hover{background:var(--line)}tr.sel{background:#4da3ff33}
+.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;min-width:70px}.bar i{display:block;height:100%}
+.badge{display:inline-block;min-width:34px;text-align:center;font-weight:700;border-radius:11px;padding:1px 6px;border:2px solid var(--ok)}
+.badge.EXECUTING,.badge.WORKING{border-color:var(--acc)}.badge.RETURNING,.badge.CHARGING{border-color:var(--warn)}.badge.DEAD{border-color:var(--bad)}
+.EXECUTING,.WORKING{color:var(--acc)}.RETURNING,.CHARGING{color:var(--warn)}.DEAD{color:var(--bad)}.IDLE{color:var(--ok)}
+.log{max-height:260px;overflow:auto;font:12px ui-monospace,monospace}.log div{padding:2px 0;border-bottom:1px solid var(--line)}
+.handoff{color:var(--warn)}.deferred{color:var(--mute)}.infeasible{color:var(--bad)}
+form,.row{display:flex;gap:6px;flex-wrap:wrap;align-items:end}label{font-size:11px;color:var(--mute);display:block}
+input,button{font:inherit;padding:4px 6px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--fg);width:76px}
+button{width:auto;cursor:pointer}button.pri,button.on{background:var(--acc);border-color:var(--acc);color:#fff}
+.legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--mute);font-size:12px;margin-top:8px}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:middle}
+#detail{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:13px}#detail span{color:var(--mute)}
+#tip{position:fixed;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px;display:none;z-index:5}
+</style></head><body>
+<header><h1>Battery Swarm</h1>
+ <div class="stat"><b id="s-fleet">0</b><span>robots</span></div>
+ <div class="stat"><b id="s-avg">0%</b><span>avg battery</span></div>
+ <div class="stat"><b id="s-active">0</b><span>open tasks</span></div>
+ <div class="stat"><b id="s-done">0</b><span>completed</span></div>
+ <div class="stat"><b id="s-hand">0</b><span>handoffs</span></div>
+ <div class="row" style="margin-left:auto"><span style="color:var(--mute)">sim speed</span>
+  <button class="spd" data-s="1">1x</button><button class="spd" data-s="3">3x</button><button class="spd" data-s="5">5x</button><button class="spd" data-s="10">10x</button>
+  <button id="auto">auto tasks</button></div>
+</header>
+<main>
+ <section class="card"><h2>Map &mdash; click a robot to select it</h2><canvas id="map" width="1000" height="600"></canvas>
+  <div class="legend">
+   <span><i class="dot" style="background:var(--ok)"></i>battery &gt;50%</span><span><i class="dot" style="background:var(--warn)"></i>25&ndash;50%</span><span><i class="dot" style="background:var(--bad)"></i>&lt;25%</span>
+   <span>ring: <b style="color:var(--acc)">blue</b> working &middot; <b style="color:var(--warn)">yellow</b> returning/charging &middot; <b style="color:var(--ok)">green</b> idle</span>
+   <span>&#9632; base &nbsp; &#9679; task (green=assigned, orange=waiting)</span>
+  </div>
+  <form id="addf" style="margin-top:8px">
+   <div><label>x</label><input name="x" value="500"></div><div><label>y</label><input name="y" value="300"></div>
+   <div><label>priority</label><input name="priority" value="3"></div><div><label>work %</label><input name="work_cost" value="5"></div>
+   <button class="pri">add task</button>
+  </form></section>
+ <section class="card"><h2>Selected robot</h2><div id="detail"><span>none</span><i>click a robot on the map or a row below</i></div>
+  <div class="row" style="margin-top:8px"><div><label>force battery %</label><input id="fb-val" value="12"></div><button id="fb">apply to selected</button></div>
+  <h2 style="margin-top:14px">Robots</h2>
+  <table><thead><tr><th>robot</th><th>state</th><th>battery</th><th></th><th>task</th><th>done</th></tr></thead><tbody id="robots"></tbody></table></section>
+ <section class="card"><h2>Tasks</h2><table><thead><tr><th>task</th><th>status</th><th>prio</th><th>cost %</th><th>robot</th></tr></thead><tbody id="tasks"></tbody></table></section>
+ <section class="card"><h2>Events (auctions, deferrals, handoffs)</h2><div class="log" id="log"></div></section>
+</main>
+<div id="tip"></div>
+<script>
+const $=id=>document.getElementById(id), col=b=>b>50?'#3ecf8e':b>25?'#f5a623':'#ef5350';
+const ring=s=>s==='EXECUTING'||s==='WORKING'?'#4da3ff':s==='RETURNING'||s==='CHARGING'?'#f5a623':s==='DEAD'?'#ef5350':'#3ecf8e';
+const post=(p,b)=>fetch(p,{method:'POST',body:JSON.stringify(b)});
+let auto=false,sel=null,S={robots:[],tasks:[],bases:[],stats:{}};
+$('addf').onsubmit=e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.target));
+  post('/api/task',Object.fromEntries(Object.entries(f).map(([k,v])=>[k,+v])))};
+$('auto').onclick=()=>post('/api/autogen',{enabled:!auto});
+document.querySelectorAll('.spd').forEach(b=>b.onclick=()=>post('/api/speed',{speed:+b.dataset.s}));
+$('fb').onclick=()=>{if(sel!=null)post('/api/battery',{robot_id:sel,battery:+$('fb-val').value})};
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){sel=null;render()}});
+const select=id=>{sel=sel===id?null:id;render()};
+
+function mapPos(ev){const c=$('map'),r=c.getBoundingClientRect(),k=1000/r.width;return[(ev.clientX-r.left)*k,(ev.clientY-r.top)*k,k]}
+function robotAt(ev){const[x,y,k]=mapPos(ev);let best=null,bd=22;
+  S.robots.forEach(r=>{const d=Math.hypot(r.x-x,r.y-y);if(d<bd){bd=d;best=r}});return best}
+$('map').onclick=ev=>{const r=robotAt(ev);if(r)select(r.id);else{sel=null;render()}};
+$('map').onmousemove=ev=>{const r=robotAt(ev),t=$('tip');
+  if(r){t.style.display='block';t.style.left=ev.clientX+14+'px';t.style.top=ev.clientY+14+'px';
+    t.innerHTML=`<b>Robot ${r.id}</b> &middot; ${r.state}<br>battery ${r.battery}% &middot; done ${r.workload}`+(r.task>0?`<br>task ${r.task}`:'')}
+  else t.style.display='none'};
+$('map').onmouseleave=()=>$('tip').style.display='none';
+
+function draw(){const c=$('map'),g=c.getContext('2d');g.clearRect(0,0,1000,600);
+  const rb=Object.fromEntries(S.robots.map(r=>[r.id,r])),tb=Object.fromEntries(S.tasks.map(t=>[t.id,t]));
+  S.robots.forEach(r=>{const t=tb[r.task];if(t&&r.task>0){g.strokeStyle=r.id===sel?'#ffffff':'#8b94a755';g.lineWidth=r.id===sel?2:1;
+    g.setLineDash([5,4]);g.beginPath();g.moveTo(r.x,r.y);g.lineTo(t.x,t.y);g.stroke()}});
+  g.setLineDash([]);g.lineWidth=1;
+  S.bases.forEach(b=>{g.fillStyle='#4da3ff';g.fillRect(b.x-16,b.y-16,32,32);g.fillStyle='#fff';g.font='bold 12px sans-serif';
+    g.textAlign='center';g.fillText('BASE '+b.id,b.x,b.y+4)});
+  S.tasks.forEach(t=>{g.fillStyle=t.status==='Infeasible'?'#ef5350':t.status==='Assigned'?'#3ecf8e':'#f5a623';
+    g.beginPath();g.arc(t.x,t.y,4+t.priority,0,7);g.fill();
+    g.fillStyle='#8b94a7';g.font='10px sans-serif';g.textAlign='left';g.fillText('T'+t.id,t.x+8+t.priority,t.y+3)});
+  S.robots.forEach(r=>{const s=r.id===sel;
+    if(s){g.strokeStyle='#fff';g.lineWidth=3;g.beginPath();g.arc(r.x,r.y,22,0,7);g.stroke()}
+    g.fillStyle=r.state==='DEAD'?'#555':col(r.battery);g.beginPath();g.arc(r.x,r.y,13,0,7);g.fill();
+    g.strokeStyle=ring(r.state);g.lineWidth=3;g.beginPath();g.arc(r.x,r.y,13,0,7);g.stroke();
+    g.fillStyle='#000';g.font='bold 13px sans-serif';g.textAlign='center';g.fillText(r.id,r.x,r.y+4.5);
+    if(s){g.fillStyle='#fff';g.font='bold 12px sans-serif';g.fillText('R'+r.id+' '+r.battery+'%',r.x,r.y-28)}});
+  g.textAlign='left'}
+
+function detail(){const r=S.robots.find(x=>x.id===sel);
+  if(!r){$('detail').innerHTML='<span>none</span><i>click a robot on the map or a row below</i>';return}
+  let near=Infinity,nb=null;S.bases.forEach(b=>{const d=Math.hypot(b.x-r.x,b.y-r.y);if(d<near){near=d;nb=b}});
+  const t=S.tasks.find(x=>x.id===r.task);
+  $('detail').innerHTML=`<span>robot</span><b>R${r.id}</b><span>state</span><b class="${r.state}">${r.state}</b>
+   <span>battery</span><b style="color:${col(r.battery)}">${r.battery}%</b><span>position</span>${r.x.toFixed(0)}, ${r.y.toFixed(0)}
+   <span>nearest base</span>BASE ${nb?nb.id:'-'} (${near.toFixed(0)} units)<span>completed</span>${r.workload}
+   <span>task</span>${t?`T${t.id} at (${t.x.toFixed(0)}, ${t.y.toFixed(0)}), est. ${t.est}% battery, work ${t.work_cost}%`:'none'}`}
+
+function render(){
+  $('robots').innerHTML=S.robots.map(r=>`<tr class="${r.id===sel?'sel':''}" onclick="select(${r.id})"><td><span class="badge ${r.state}">R${r.id}</span></td>
+    <td class="${r.state}">${r.state}</td><td>${r.battery}%</td>
+    <td><div class="bar"><i style="width:${r.battery}%;background:${col(r.battery)}"></i></div></td><td>${r.task>0?'T'+r.task:''}</td><td>${r.workload}</td></tr>`).join('');
+  $('tasks').innerHTML=S.tasks.slice().sort((a,b)=>a.id-b.id).slice(0,40).map(t=>`<tr><td>T${t.id}</td><td>${t.status}</td><td>${t.priority}</td><td>${t.est}</td><td>${t.robot>0?'R'+t.robot:''}</td></tr>`).join('');
+  detail();draw()}
+
+async function tick(){try{S=await (await fetch('/api/state')).json();const st=S.stats||{};auto=!!st.auto_gen;
+  $('s-fleet').textContent=st.fleet??0;$('s-avg').textContent=(st.avg_battery??0)+'%';$('s-active').textContent=st.active??0;
+  $('s-done').textContent=st.completed??0;$('s-hand').textContent=st.handoffs??0;$('auto').textContent='auto tasks: '+(auto?'on':'off');
+  document.querySelectorAll('.spd').forEach(b=>b.classList.toggle('on',+b.dataset.s===st.speed));
+  $('log').innerHTML=S.events.map(e=>`<div class="${e.kind}">${e.text}</div>`).join('');render()}catch(e){}}
+setInterval(tick,300);tick();
+</script></body></html>
