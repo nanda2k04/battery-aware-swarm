@@ -50,9 +50,8 @@ Dockerfile, docker-compose.yml, docker/entrypoint.sh
 ## Commands
 
 ```bash
-# Run everything (swarm + dashboard). Needs Docker Desktop running.
+# Run everything (swarm + dashboard). Needs Docker running. Dashboard: http://localhost:8080
 docker compose up --build
-open http://localhost:8080
 ROBOTS=20 SIM_SPEED=5 docker compose up      # fleet size / sim speed
 
 # Unit + headless-swarm tests — NO ROS needed, runs in ~2 s on any machine
@@ -70,8 +69,8 @@ docker compose build
 ```
 
 macOS has no native ROS 2 — always use Docker for anything touching `rclpy`/`ros2`.
-Docker daemon may need starting (`open -a Docker`). The image is `ros:humble-ros-base`
-(ARM64 on Apple Silicon).
+The Docker daemon must be running (Docker Desktop on macOS, the docker service on Linux). The
+image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). Works on Linux too.
 
 ## How it works (compressed)
 

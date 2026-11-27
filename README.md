@@ -30,16 +30,23 @@ into **planned relay legs**.
 | `docs/paper/`                               | IEEE-format paper (.tex + .pdf)                                                    |
 | `docs/results/`                             | Raw results of the policy comparison and risk calibration                          |
 
-## Run (Docker, works on macOS)
+## Run (Docker, works on macOS and Linux)
 
-This is all you need to run the project. Start Docker Desktop first, then:
+This is all you need to run the project. Make sure Docker is running (Docker Desktop on macOS;
+the Docker service on Linux), then:
 
 ```bash
 docker compose up --build        # build the image if needed, then start the swarm + dashboard
-open http://localhost:8080
 ```
 
+Then go to http://localhost:8080 in a browser (the dashboard is served on port **8080**).
+
 Stop it with `Ctrl+C`, or `docker compose down` if it runs in the background (`up -d`).
+
+**On Linux:** install Docker Engine with the Compose plugin, so `docker compose` (with a space)
+works. To run Docker without `sudo`, add yourself to the `docker` group
+(`sudo usermod -aG docker $USER`, then log out and back in). Port 8080 must be free. The ROS 2
+base image exists for both x86-64 and ARM, and Docker picks the right one automatically.
 
 - **First run:** `--build` builds the image from scratch (downloads the ROS 2 base image and
   compiles the packages), so it takes a few minutes. After that it starts automatically.
