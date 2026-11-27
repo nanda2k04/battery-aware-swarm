@@ -222,8 +222,7 @@ MiR/OTTO fleets; an Omron fleet-manager patent says warehouse systems "tend to u
 homogeneous mobile robots"), and it matches the multi-agent pickup-and-delivery papers. Robot
 *types* would add a second constraint (capability) that blurs the battery story: a refusal
 could then mean "no energy" or "no capability". Robots still differ in what matters here: battery,
-hidden drain, position, and when they will next be free. Sources: `research_notes/Task kinds and
-dashboard/task_models.md`.
+hidden drain, position, and when they will next be free. Sources: `docs/REFERENCES.md`.
 
 What differs is the **task**:
 
@@ -411,7 +410,7 @@ current task ends and adds the time until it is free: `bid = eta·speed + distan
 + 5·energy + 10·workload`. The battery check covers the rest of the current task **plus** the new
 one. The task shows as *Queued* ("Next for R7"); when the robot finishes it starts straight away.
 If the robot aborts its current task, the queued one is released too. This is the idea behind
-time-extended allocation (TeSSI; Open-RMF bids on finish time), limited to one task per robot.
+time-extended allocation (the Open-RMF fleet manager also bids on finish time), limited to one task per robot.
 
 **2. Planned relays for transports that are too long for one robot (`relay_split`).** Under
 demanding drain the risk gate marked long cross-map transports *infeasible* — even a full robot
@@ -530,7 +529,7 @@ Dockerfile, docker-compose.yml, docker/entrypoint.sh
 ## 10. The dashboard (localhost:8080) — every feature
 
 Served by `dashboard_node`: a plain Python HTTP server inside the ROS node, no web framework.
-The design follows researched guidance (`research_notes/Task kinds and dashboard/dashboard_readability.md`:
+The design follows researched guidance (sources in `docs/REFERENCES.md`:
 Open-RMF rmf-web, InOrbit, WCAG, ISA-101 operator-console practice, Astro/Carbon status systems).
 
 ### The one rule: each visual channel means one thing
@@ -644,7 +643,7 @@ gap); at ε ≤ 0.01 the allocator and the robots agree almost always.
 10 seeds × 400 simulated s, 18 robots, same tasks/robots/drains/noise for every policy. Two loads:
 **saturated** (1.2 tasks/s, more than the fleet can do → measures capacity) and **normal**
 (0.5 tasks/s like the live system → measures responsiveness). Values are means; "Δ vs fixed" is
-the paired per-seed difference ± 95 % CI. Full table: `docs/results_ablation.txt`.
+the paired per-seed difference ± 95 % CI. Full table: `docs/results/ablation.txt`.
 
 | Load / drain | Policy | Jobs done | Δ vs fixed | Handoffs | p90 service s |
 |---|---|---|---|---|---|
@@ -713,7 +712,7 @@ a normal approximation, not a guarantee.
 Charger queues (k chargers per base, pick a base by travel + expected wait); shelves and aisles
 with a lane graph and A*; non-linear (CC-CV) charging; decentralised bidding; per-robot state
 timeline and battery history on the dashboard; replay via `ros2 bag` + Foxglove; task deadlines;
-Gazebo/Nav2 integration. Ranked list with sources: `research_notes/Task kinds and dashboard/round2_improvements.md`.
+Gazebo/Nav2 integration.
 
 ---
 
@@ -770,6 +769,8 @@ Section 7. Show it as an example of a test scenario finding a real defect.
 ---
 
 ## 14b. Relation to the reference papers
+
+The seven papers the project builds on, verified, are listed in `docs/REFERENCES.md`.
 
 Our synopsis ("Battery Aware Multi Robot Using ROS 2") cited **Advaith P and Anuj Tiwari,
 "Battery-aware hierarchical task allocation in multi-robot systems for intelligent warehouse

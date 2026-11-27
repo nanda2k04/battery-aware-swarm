@@ -55,8 +55,8 @@ accept spends charge twice: once to reach and perform the task, and again to get
 back to a charger. A robot that can reach a task but not return home is the worst
 robot to send, because it either strands itself or abandons the job half done.
 Multi-robot task allocation (MRTA) has a mature theory for deciding who does what
-\cite{gerkey2004,korsah2013}, and market-based auctions remain popular because they
-are simple and explainable \cite{choi2009}. Energy has been added to such auctions
+\cite{korsah2013}, and market-based auctions remain popular because they
+are simple and explainable. Energy has been added to such auctions
 as a bid term, as a hard feasibility constraint and through charge-below-threshold
 rules \cite{latif2022,bhta2024}, and long-endurance work relays tasks between robots
 when one must recharge \cite{calvo2025}.
@@ -66,8 +66,8 @@ keeps a set percentage of battery after the estimated mission. That rule ignores
 uncertainty behaves. A 10\% drain error is 0.3\% of battery on a 100-unit trip and 3\%
 on a 1000-unit trip, so one reserve turns away robots that could safely do short tasks
 and approves long missions that robots later abandon. Chance-constrained allocation
-addresses this \cite{ponda2012,shi2022}, and recent auctions learn unknown energy
-models online \cite{talamali2025}, but a running battery-aware auction that combines a
+addresses this \cite{asghar2022}, and recent auctions learn unknown energy
+models online \cite{talamali2025} or reschedule when energy use deviates \cite{li2026}, but a running battery-aware auction that combines a
 learned, risk-bounded admission test with mid-task give-back is rarely available as
 open ROS~2 software.
 
@@ -138,11 +138,11 @@ and one auction round costs $O(T\cdot N)$ bid evaluations for $T$ pending tasks.
 
 \emph{Task model.} Robots are identical, as in most warehouse fleets, where drive
 units within a zone are interchangeable and multi-agent pickup-and-delivery studies
-assume homogeneous agents \cite{ma2017}; robot types would add a capability
+assume homogeneous agents; robot types would add a capability
 constraint that blurs the battery question. Tasks are what differ
 (Table~\ref{tab:kinds}). A transport has a pickup and a drop-off; travel while loaded
 costs $\lambda=1.35$ times the empty rate, the whole-robot power ratio implied by the
-MiR250 datasheet (13\,h at maximum payload versus 17.5\,h empty) \cite{mir250}.
+MiR250 data sheet (13\,h at maximum payload versus 17.5\,h empty).
 Generated task points stay outside the charging pads, and the live system generates
 0.5 tasks per simulated second, about two thirds of fleet capacity.
 
@@ -213,7 +213,7 @@ $\varepsilon=0$ restores the legacy rule $B_r-E_{r,t}\ge20\%$, our baseline.
 \emph{Online drain learning.} The belief starts at the fleet prior
 ($\mu_r=1.15$, $s_r^2=0.3^2/12$). After each completed mission the allocator observes
 $x=\text{battery used}/\text{nominal energy}$ from the robot's broadcasts and applies a
-conjugate Normal--Normal update \cite{murphy2007} with observation variance
+conjugate Normal--Normal (Bayesian) update with observation variance
 $(\eta\mu_r)^2$:
 \begin{equation}
 s_r^{2\,\prime} = \big(s_r^{-2} + (\eta\mu_r)^{-2}\big)^{-1},\quad
@@ -236,7 +236,7 @@ with $W_r$ tasks completed, $\alpha=5$, $\beta=10$. For an idle robot $s_r=p_r$ 
 $\hat{T}_r=0$. A \emph{busy} robot may claim one next task: $s_r$ is where its current
 task ends, $\hat{T}_r$ its estimated time until free and $v$ the speed, so a nearly
 finished robot next to a task can beat an idle robot across the map, the idea behind
-time-extended auctions \cite{nunes2015} and finish-time dispatch \cite{openrmf}. For a
+time-extended auctions and finish-time dispatch in fleet managers. For a
 busy robot the gate is applied to the rest of its current task \emph{plus} the new
 one. The lowest cost wins; the claimed task is \emph{queued}, started the moment the
 current one ends, and released if the robot aborts its current task.
@@ -318,8 +318,8 @@ J(\theta)= -\cos\theta + 2\,\Delta C + 0.002|\theta| + 0.8\big(1-\cos(\psi-\psi_
 \end{equation}
 rejecting any heading that moves closer than $1.3\times26$ units to another robot; a
 robot that dithers holds for 4\,s. This is a sampling-based reactive scheme in the
-spirit of the dynamic window approach \cite{fox1997}; ORCA is the principled
-alternative \cite{vandenberg2011}. Each base has 20 bays on a sunflower spiral,
+spirit of the dynamic window approach; reciprocal velocity-obstacle methods such as
+ORCA are the principled alternative. Each base has 20 bays on a sunflower spiral,
 $b_n = b + 24\sqrt{n-0.5}\,(\cos n\varphi,\sin n\varphi)$, $\varphi=137.5^\circ$,
 34 units apart. Passing between two parked robots needs 52 units, so inner bays are
 walled in once outer ones fill; robots that docked at a fixed own bay circled the pad
@@ -500,49 +500,28 @@ charging curve; smarter relay points (at chargers rather than equal legs); and
 deployment on physical robots or Gazebo with Nav2.
 
 \begin{thebibliography}{00}
-\bibitem{gerkey2004} B. P. Gerkey and M. J. Matari\'c, ``A formal analysis and
-taxonomy of task allocation in multi-robot systems,'' \emph{Int. J. Robot.
-Res.}, vol. 23, no. 9, pp. 939--954, 2004.
-\bibitem{korsah2013} G. A. Korsah, A. Stentz, and M. B. Dias, ``A comprehensive
-taxonomy for multi-robot task allocation,'' \emph{Int. J. Robot. Res.},
-vol. 32, no. 12, pp. 1495--1512, 2013.
-\bibitem{choi2009} H.-L. Choi, L. Brunet, and J. P. How, ``Consensus-based
-decentralized auctions for robust task allocation,'' \emph{IEEE Trans. Robot.},
-vol. 25, no. 4, pp. 912--926, 2009.
+\bibitem{bhta2024} P. Advaith and A. Tiwari, ``Battery-aware hierarchical task
+allocation in multi-robot systems for intelligent warehouse control,'' in
+\emph{Proc. 10th Indian Control Conf. (ICC)}, 2024, doi:10.1109/ICC64753.2024.10883748.
 \bibitem{latif2022} E. Latif, Y. Gui, A. Munir, and R. Parasuraman,
 ``Energy-aware multi-robot task allocation in persistent tasks,'' in \emph{Proc.
 Int. Conf. Swarm Intelligence (SWARM)}, 2022, arXiv:2112.15282.
-\bibitem{bhta2024} P. N. Advaith and A. Tiwari, ``Battery-aware hierarchical task
-allocation in multi-robot systems for intelligent warehouse control,'' in
-\emph{Proc. Tenth Indian Control Conf. (ICC)}, 2024.
-\bibitem{calvo2025} A. Calvo and J. Capitan, ``Heterogeneous multi-robot task
+\bibitem{asghar2022} A. B. Asghar, G. Shi, N. Karapetyan, J. Humann, and
+J.-P. Reddinger, ``Risk-aware resource allocation for multiple UAVs-UGVs recharging
+rendezvous,'' arXiv:2209.06308, 2022.
+\bibitem{calvo2025} A. Calvo and J. Capit\'an, ``Heterogeneous multi-robot task
 allocation for long-endurance missions in dynamic scenarios,'' \emph{IEEE Trans.
 Robot.}, 2025, arXiv:2411.02062.
-\bibitem{ponda2012} S. S. Ponda, L. B. Johnson, and J. P. How, ``Distributed
-chance-constrained task allocation for autonomous multi-agent teams,'' in
-\emph{Proc. American Control Conf. (ACC)}, 2012.
-\bibitem{shi2022} G. Shi \emph{et al.}, ``Risk-aware UAV-UGV rendezvous with
-chance-constrained Markov decision process,'' arXiv:2204.04767, 2022.
-\bibitem{talamali2025} M. S. Talamali \emph{et al.}, ``Ready, Bid, Go!,'' in
-\emph{Proc. Int. Conf. Autonomous Agents and Multiagent Systems (AAMAS)}, 2025,
-arXiv:2504.08585.
-\bibitem{ma2017} H. Ma, J. Li, T. K. S. Kumar, and S. Koenig, ``Lifelong multi-agent
-path finding for online pickup and delivery tasks,'' in \emph{Proc. AAMAS}, 2017.
-\bibitem{nunes2015} E. Nunes and M. Gini, ``Multi-robot auctions for allocation of
-tasks with temporal constraints,'' in \emph{Proc. AAAI Conf. Artificial
-Intelligence}, 2015.
-\bibitem{murphy2007} K. P. Murphy, ``Conjugate Bayesian analysis of the Gaussian
-distribution,'' Tech. note, Univ. British Columbia, 2007.
-\bibitem{mir250} Mobile Industrial Robots, ``MiR250 data sheet,'' [Online].
-Available: https://www.mobile-industrial-robots.com
-\bibitem{fox1997} D. Fox, W. Burgard, and S. Thrun, ``The dynamic window approach
-to collision avoidance,'' \emph{IEEE Robot. Autom. Mag.}, vol. 4, no. 1,
-pp. 23--33, 1997.
-\bibitem{vandenberg2011} J. van den Berg, S. J. Guy, M. Lin, and D. Manocha,
-``Reciprocal n-body collision avoidance,'' in \emph{Robotics Research},
-Springer, 2011, pp. 3--19.
-\bibitem{openrmf} Open Robotics, ``Open-RMF: Robotics Middleware Framework,''
-[Online]. Available: https://osrf.github.io/ros2multirobotbook/
+\bibitem{talamali2025} M. S. Talamali, G. Miyauchi, T. Watteyne, M. S. Couceiro, and
+R. Gro{\ss}, ``Ready, Bid, Go! On-demand delivery using fleets of drones with unknown,
+heterogeneous energy storage constraints,'' in \emph{Proc. Int. Conf. Autonomous
+Agents and Multiagent Systems (AAMAS)}, 2025, arXiv:2504.08585.
+\bibitem{li2026} J. Li, S. Bakshi, J. Chu, S. Li, and D. Chen, ``Auction-based task
+allocation with energy-conscientious trajectory optimization for AMR fleets,''
+arXiv:2603.21545, 2026.
+\bibitem{korsah2013} G. A. Korsah, A. Stentz, and M. B. Dias, ``A comprehensive
+taxonomy for multi-robot task allocation,'' \emph{Int. J. Robot. Res.},
+vol. 32, no. 12, pp. 1495--1512, 2013.
 \end{thebibliography}
 
 \end{document}

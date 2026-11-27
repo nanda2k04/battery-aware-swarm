@@ -4,12 +4,12 @@ const RDS = require('react-dom/server');
 const sharp = require('sharp');
 const fa = require('react-icons/fa');
 const path = require('path');
-// Build:  cd docs/deck && npm i pptxgenjs@3.12.0 react@18.3.1 react-dom@18.3.1 react-icons@5.3.0 sharp
+// Build:  cd docs/presentation && npm i pptxgenjs@3.12.0 react@18.3.1 react-dom@18.3.1 react-icons@5.3.0 sharp
 //         PPTX_SKILL_DIR=/path/to/pptx-skill NODE_PATH=$PWD/node_modules node build_deck.js
 // PPTX_SKILL_DIR (optional): the Claude `pptx` skill, used to write theme colours into the deck.
-// All numbers on the slides come from docs/results_*.txt and docs/STUDY_GUIDE.md.
+// All numbers on the slides come from docs/results/*.txt and docs/STUDY_GUIDE.md.
 const SKILL = process.env.PPTX_SKILL_DIR;
-const OUT = path.join(__dirname, '..', 'Battery_Swarm_Presentation.pptx');
+const OUT = path.join(__dirname, 'Battery_Swarm_Presentation.pptx');
 
 const THEME = {
   name: 'Battery Swarm',
@@ -406,7 +406,7 @@ const label = (s, t, x, y, w, h, color, o = {}) => s.addText(t, { x, y, w, h, fo
     { text: 'Ablation: ', options: { bold: true } },
     { text: 'same tasks, robots and seeds for every policy; 95% confidence intervals; two loads, two drain profiles.' },
   ], { x: 0.5, y: 3.65, w: 9, h: 1.3, fontSize: 15, color: C.text1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 6 });
-  s.addNotes('The tests run without ROS. The smoke test runs against 18 real nodes in Docker and passed after every change. The ablation runs headless with the same core code, so seeds, tasks, drain factors and noise are identical across policies; results in docs/results_ablation.txt.');
+  s.addNotes('The tests run without ROS. The smoke test runs against 18 real nodes in Docker and passed after every change. The ablation runs headless with the same core code, so seeds, tasks, drain factors and noise are identical across policies; results in docs/results/ablation.txt.');
 
   s = pres.addSlide({ masterName: 'LIGHT', sectionTitle: 'Proof' });
   title(s, 'What each part buys');
@@ -454,7 +454,7 @@ const label = (s, t, x, y, w, h, color, o = {}) => s.addText(t, { x, y, w, h, fo
   s.addText(bullets(['Chargers with queues; bid on expected wait', 'Shelves and aisles with a lane graph', 'Relay points at chargers, not equal legs',
     'Robot state timeline and replay on the dashboard', 'Gazebo / Nav2, then real robots']),
     { x: 5.2, y: 1.8, w: 4.3, h: 3.0, fontSize: 15, color: C.background1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 8 });
-  s.addNotes('Be upfront: these are replaceable layers, and the decision logic in core can sit on top of a physics simulator unchanged. The next steps come from the ranked research list in research_notes/Task kinds and dashboard/round2_improvements.md.');
+  s.addNotes('Be upfront: these are replaceable layers, and the decision logic in core can sit on top of a physics simulator unchanged. The next steps are listed in the study guide, section 13.');
 
   await pres.writeFile({ fileName: OUT });
   if (SKILL) {
