@@ -29,10 +29,22 @@ into **planned relay legs**.
 
 ## Run (Docker, works on macOS)
 
+This is all you need to run the project. Start Docker Desktop first, then:
+
 ```bash
-docker compose up --build        # swarm + dashboard
+docker compose up --build        # build the image if needed, then start the swarm + dashboard
 open http://localhost:8080
 ```
+
+Stop it with `Ctrl+C`, or `docker compose down` if it runs in the background (`up -d`).
+
+- **First run:** `--build` builds the image from scratch (downloads the ROS 2 base image and
+  compiles the packages), so it takes a few minutes. After that it starts automatically.
+- **Later runs:** keep using the same command. Docker reuses every build step whose inputs
+  haven't changed, so if nothing changed it skips straight to starting (a few seconds). If you
+  edited anything under `src/` (code, messages, dashboard page), it redoes only the compile step.
+- `docker compose build` on its own only builds the image; it does not start anything.
+  `docker compose up` without `--build` starts the last image you built (it won't pick up edits).
 
 Change the fleet size with `ROBOTS=20 docker compose up`, and the simulation speed
 with `SIM_SPEED=5` (also switchable live from the dashboard: 1x / 3x / 5x; 3x is the default and plenty).
@@ -44,13 +56,24 @@ shows the robot's task, progress, ETA, the task it has claimed next, and its lea
 drain, and you can force its battery low to trigger a handoff. Add tasks of any kind with the
 form under the map ("Place on map" to click the location).
 
-End-to-end handoff test (forces a robot's battery low, expects another robot to finish its task):
+## Optional checks (not needed to run the project)
+
+**End-to-end handoff test (`smoke.sh`).** A one-off automated check on real ROS 2 nodes, used
+to prove the main behaviour works. It starts its own copy of the swarm in a temporary container
+(no dashboard), waits until a robot is working, forces that robot's battery to 8 %, and passes
+only if that robot gives its task back *and a different robot* then completes it. It prints
+`PASS` or `FAIL`, and `--rm` deletes the container afterwards. Run it with the normal swarm
+stopped, after building at least once:
 
 ```bash
 docker compose run --rm --entrypoint /entrypoint.sh swarm /ws/scripts/smoke.sh
 ```
 
-## Unit tests (no ROS needed)
+(`run` starts a separate container instead of the normal one; `--entrypoint` and the script path
+make it run the test instead of the usual launch.)
+
+**Unit tests.** For development only: they check the decision logic in plain Python (no ROS or
+Docker needed) and are not part of running the project.
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install pytest
