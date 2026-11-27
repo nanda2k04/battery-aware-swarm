@@ -2,6 +2,10 @@ float64 x
 float64 y
 int32 priority
 float64 work_cost
+string kind            # '' = pick
+bool has_drop
+float64 dx
+float64 dy
 ---
 int32 task_id
 bool success

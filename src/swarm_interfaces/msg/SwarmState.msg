@@ -9,3 +9,4 @@ int32 handoff_count
 float64 avg_battery
 bool auto_gen
 float64 sim_speed
+int32 relay_count      # transports split into relay legs

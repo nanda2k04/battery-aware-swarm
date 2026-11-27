@@ -1,5 +1,6 @@
 import math
 import random
+import time
 
 import rclpy
 from rclpy.node import Node
@@ -13,7 +14,8 @@ from .core.robot_model import RobotModel, TaskSpec
 from .ros_params import load_config
 
 STEP_PERIOD = 0.1
-STATE_PERIOD = 0.2
+STATE_PERIOD = 0.05  # 20 Hz so neighbours can avoid us at high sim speed
+MAX_EXTRAPOLATION = 3.0  # simulated seconds
 
 
 class RobotNode(Node):
@@ -39,6 +41,8 @@ class RobotNode(Node):
         self.state_pub = self.create_publisher(RobotState, '/robot_states', 10)
         self.done_pub = self.create_publisher(TaskCompleted, '/task_completed', 10)
         self.released_pub = self.create_publisher(TaskReleased, '/task_released', 10)
+        self.neighbors = {}  # id -> (x, y, vx, vy, wall time received)
+        self.create_subscription(RobotState, '/robot_states', self._on_neighbor, 50)
         self.create_subscription(TaskAssignment, '/task_assignment', self._on_assignment, 10)
         self.create_subscription(BatteryOverride, '/set_battery', self._on_battery, 10)
 
@@ -52,10 +56,26 @@ class RobotNode(Node):
             f'robot {self.robot_id} online (drain x{drain:.2f}) at '
             f'({self.model.x:.0f}, {self.model.y:.0f})')
 
+    def _on_neighbor(self, m: RobotState):
+        if m.id != self.robot_id:
+            self.neighbors[m.id] = (m.x, m.y, m.vx, m.vy, time.monotonic())
+
+    def _neighbor_positions(self, extra_sim: float):
+        """Other robots' positions now, dead-reckoned from their last broadcast."""
+        now = time.monotonic()
+        out = []
+        for x, y, vx, vy, t in self.neighbors.values():
+            age = min(MAX_EXTRAPOLATION, (now - t) * self.time_scale + extra_sim)
+            out.append((x + vx * age, y + vy * age))
+        return out
+
     def _on_assignment(self, msg: TaskAssignment):
         if msg.robot_id != self.robot_id:
             return
-        spec = TaskSpec(msg.task_id, msg.x, msg.y, msg.work_cost, msg.priority)
+        spec = TaskSpec(msg.task_id, msg.x, msg.y, msg.work_cost, msg.priority,
+                        msg.kind or 'pick',
+                        msg.dx if msg.has_drop else None, msg.dy if msg.has_drop else None,
+                        msg.work_time if msg.work_time > 0 else None)
         self._emit(self.model.assign(spec))
 
     def _on_battery(self, msg: BatteryOverride):
@@ -70,24 +90,30 @@ class RobotNode(Node):
         # Simulated time advances time_scale x faster than wall time, in <=0.1s slices.
         sim_dt = STEP_PERIOD * self.time_scale
         slices = max(1, math.ceil(sim_dt / 0.1))
-        for _ in range(slices):
-            self._emit(self.model.step(sim_dt / slices))
+        sub = sim_dt / slices
+        for k in range(slices):
+            self._emit(self.model.step(sub, self._neighbor_positions(k * sub)))
 
     def _emit(self, events):
-        for kind, task_id, reason in events:
+        for kind, task_id, reason, at in events:
             if kind == 'completed':
                 self.done_pub.publish(TaskCompleted(robot_id=self.robot_id, task_id=task_id))
             else:
                 self.get_logger().info(f'gave back task {task_id}: {reason}')
                 self.released_pub.publish(TaskReleased(
                     robot_id=self.robot_id, task_id=task_id,
-                    reason=reason, battery=float(self.model.battery)))
+                    reason=reason, battery=float(self.model.battery),
+                    set_down=at is not None,
+                    x=float(at[0]) if at else 0.0, y=float(at[1]) if at else 0.0))
 
     def _publish_state(self):
         v = self.model.view()
         self.state_pub.publish(RobotState(
             id=v.id, x=float(v.x), y=float(v.y), battery=float(v.battery), state=v.state,
-            workload=v.workload, current_task_id=v.current_task_id, is_active=v.is_active))
+            workload=v.workload, current_task_id=v.current_task_id, is_active=v.is_active,
+            vx=float(self.model.vx), vy=float(self.model.vy), carrying=v.carrying,
+            eta=float(v.eta), progress=float(v.progress), task_kind=v.task_kind,
+            queued_task_id=v.queued_task_id, true_drain=float(self.model.drain_factor)))
 
 
 def main(args=None):

@@ -4,3 +4,8 @@ float64 x
 float64 y
 int32 priority
 float64 work_cost
+string kind
+bool has_drop
+float64 dx
+float64 dy
+float64 work_time

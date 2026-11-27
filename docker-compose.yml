@@ -4,5 +4,5 @@ services:
     ports:
       - "8080:8080"
     environment:
-      ROBOTS: "18"
-      SIM_SPEED: "3"
+      ROBOTS: "${ROBOTS:-18}"
+      SIM_SPEED: "${SIM_SPEED:-3}"

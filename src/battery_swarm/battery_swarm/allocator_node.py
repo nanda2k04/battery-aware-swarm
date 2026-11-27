@@ -13,16 +13,18 @@ from std_srvs.srv import SetBool
 
 from .core.allocator import Allocator, COMPLETED
 from .core.robot_model import RobotView
+from .core.tasks import kind_of, random_task
 from .ros_params import load_config
 
 TICK = 0.2
+STATE_PERIOD = 0.1   # /swarm_state at 10 Hz so the dashboard can animate smoothly
 
 
 class AllocatorNode(Node):
     def __init__(self):
         super().__init__('allocator_node')
         self.declare_parameter('auto_gen', True)
-        self.declare_parameter('auto_gen_rate', 0.8)  # tasks / second
+        self.declare_parameter('auto_gen_rate', 0.5)  # tasks per simulated second (~2/3 of fleet capacity)
         self.declare_parameter('default_work_cost', 4.0)
         cfg, bases = load_config(self)
         self.cfg = cfg
@@ -33,6 +35,8 @@ class AllocatorNode(Node):
         self.default_work = float(self.get_parameter('default_work_cost').value)
         self.completed = 0
         self.time_scale = 1.0
+        self.rng = random.Random()
+        self.true_drain = {}   # display only: the allocator never uses it
 
         self.assign_pub = self.create_publisher(TaskAssignment, '/task_assignment', 10)
         self.state_pub = self.create_publisher(SwarmState, '/swarm_state', 10)
@@ -47,7 +51,7 @@ class AllocatorNode(Node):
         self.create_service(SetBool, 'set_auto_gen', self._srv_auto_gen)
 
         self.create_timer(TICK, self._tick)
-        self.create_timer(TICK, self._publish_state)
+        self.create_timer(STATE_PERIOD, self._publish_state)
         self.get_logger().info(f'allocator online, {len(bases)} bases, auto_gen={self.auto_gen}')
 
     # -- events -----------------------------------------------------------
@@ -60,8 +64,10 @@ class AllocatorNode(Node):
     # -- subscriptions ----------------------------------------------------
 
     def _on_robot(self, m: RobotState):
+        self.true_drain[m.id] = m.true_drain
         self.alloc.update_robot(RobotView(
-            m.id, m.x, m.y, m.battery, m.state, m.workload, m.current_task_id))
+            m.id, m.x, m.y, m.battery, m.state, m.workload, m.current_task_id,
+            m.carrying, m.eta, m.progress, m.task_kind, m.queued_task_id))
 
     def _on_done(self, m: TaskCompleted):
         self.alloc.on_completed(m.robot_id, m.task_id)
@@ -69,10 +75,13 @@ class AllocatorNode(Node):
         self._event('completed', m.robot_id, m.task_id, f'Robot {m.robot_id} finished task {m.task_id}')
 
     def _on_released(self, m: TaskReleased):
-        self.alloc.on_released(m.robot_id, m.task_id, m.battery)
+        at = (m.x, m.y) if m.set_down else None
+        t = self.alloc.on_released(m.robot_id, m.task_id, m.battery, at)
+        label = kind_of(t.kind).label if t else 'Task'
+        where = f', load set down at ({m.x:.0f}, {m.y:.0f})' if at else ''
         self._event('handoff', m.robot_id, m.task_id,
-                    f'Robot {m.robot_id} gave back task {m.task_id} '
-                    f'({m.reason}, battery {m.battery:.0f}%) -> re-auction')
+                    f'R{m.robot_id} gave back {label} T{m.task_id} '
+                    f'({m.reason.replace("_", " ")}, {m.battery:.0f}%{where}) -> re-auction')
 
     def _on_speed(self, m: Float64):
         self.time_scale = max(0.1, min(20.0, m.data))
@@ -80,8 +89,14 @@ class AllocatorNode(Node):
     # -- services ---------------------------------------------------------
 
     def _srv_add_task(self, req, res):
-        work = req.work_cost if req.work_cost > 0 else self.default_work
-        t = self.alloc.add_task(req.x, req.y, max(1, req.priority), work)
+        k = kind_of(req.kind)
+        work = req.work_cost if req.work_cost > 0 else sum(k.work_energy) / 2
+        drop = (req.dx, req.dy) if req.has_drop else None
+        try:
+            t = self.alloc.add_task(req.x, req.y, max(1, req.priority), work, k.name, drop)
+        except ValueError as e:
+            res.task_id, res.success, res.message = -1, False, str(e)
+            return res
         res.task_id, res.success, res.message = t.id, True, 'queued'
         return res
 
@@ -94,16 +109,15 @@ class AllocatorNode(Node):
 
     def _tick(self):
         if self.auto_gen and random.random() < self.auto_rate * TICK * self.time_scale:
-            self.alloc.add_task(
-                random.uniform(30, self.cfg.map_width - 30),
-                random.uniform(30, self.cfg.map_height - 30),
-                random.randint(1, 5), random.uniform(2.0, 8.0))
+            self.alloc.add_task(**random_task(self.rng, self.cfg.map_width, self.cfg.map_height, self.bases))
 
         assignments, events = self.alloc.plan()
         for a in assignments:
             self.assign_pub.publish(TaskAssignment(
                 robot_id=a.robot_id, task_id=a.task.id, x=a.task.x, y=a.task.y,
-                priority=a.task.priority, work_cost=a.task.work_cost))
+                priority=a.task.priority, work_cost=a.task.work_cost, kind=a.task.kind,
+                has_drop=a.task.drop is not None, dx=float(a.task.dx or 0.0),
+                dy=float(a.task.dy or 0.0), work_time=float(a.task.work_time)))
         for kind, rid, tid, text in events:
             self._event(kind, rid, tid, text)
 
@@ -114,15 +128,27 @@ class AllocatorNode(Node):
         msg.stamp = self.get_clock().now().to_msg()
         msg.robots = [RobotState(id=r.id, x=float(r.x), y=float(r.y), battery=float(r.battery),
                                  state=r.state, workload=r.workload,
-                                 current_task_id=r.current_task_id, is_active=r.is_active)
+                                 current_task_id=r.current_task_id, is_active=r.is_active,
+                                 carrying=r.carrying, eta=float(r.eta),
+                                 progress=float(r.progress), task_kind=r.task_kind,
+                                 queued_task_id=r.queued_task_id,
+                                 true_drain=float(self.true_drain.get(r.id, 0.0)),
+                                 drain_est=float(self.alloc.belief(r.id).mean
+                                                 if self.alloc.belief(r.id).n else 0.0),
+                                 drain_n=self.alloc.belief(r.id).n)
                       for r in sorted(robots, key=lambda r: r.id)]
         msg.tasks = [Task(id=t.id, x=t.x, y=t.y, priority=t.priority, work_cost=t.work_cost,
-                          est_energy=t.est_energy, status=t.status, assigned_to=t.assigned_to)
+                          est_energy=t.est_energy, status=t.status, assigned_to=t.assigned_to,
+                          kind=t.kind, has_drop=t.drop is not None, dx=float(t.dx or 0.0),
+                          dy=float(t.dy or 0.0), work_time=float(t.work_time),
+                          handoffs=t.handoffs, relocated=t.relocated, root=t.root,
+                          leg=t.leg, legs=t.legs)
                      for t in tasks]
         msg.bases = [Base(id=i, x=b[0], y=b[1]) for i, b in enumerate(self.bases)]
         msg.fleet_size = len(robots)
         msg.active_tasks = len(tasks)
-        msg.completed_count = self.completed
+        msg.completed_count = self.alloc.jobs_completed   # a relayed transport counts once
+        msg.relay_count = self.alloc.relay_count
         msg.handoff_count = self.alloc.handoff_count
         msg.avg_battery = (sum(r.battery for r in robots) / len(robots)) if robots else 0.0
         msg.auto_gen = self.auto_gen

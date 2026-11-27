@@ -1,8 +1,8 @@
 """Tiny localhost dashboard: a ROS node that serves one HTML page plus a JSON API.
 
 GET  /              the page
-GET  /api/state     swarm snapshot + recent events
-POST /api/task      {x, y, priority, work_cost}
+GET  /api/state     swarm snapshot + recent events + task-kind catalogue + short history
+POST /api/task      {x, y, priority, work_cost?, kind?, dx?, dy?}   (transport needs dx, dy)
 POST /api/battery   {robot_id, battery}   (force a robot's battery, for demos/tests)
 POST /api/autogen   {enabled}
 POST /api/speed     {speed}           (simulation time multiplier)
@@ -10,6 +10,7 @@ POST /api/speed     {speed}           (simulation time multiplier)
 import json
 import os
 import threading
+import time
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -19,6 +20,9 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Float64
 from std_srvs.srv import SetBool
 
+from battery_swarm.core.energy import BAYS_PER_BASE, bay_point
+from battery_swarm.core.config import SwarmConfig
+from battery_swarm.core.tasks import KINDS
 from swarm_interfaces.msg import BatteryOverride, SwarmEvent, SwarmState
 from swarm_interfaces.srv import AddTask
 
@@ -39,7 +43,15 @@ class DashboardNode(Node):
         self.declare_parameter('sim_speed', 3.0)
         self.state = None
         self.events = deque(maxlen=60)
+        self.history = deque(maxlen=120)       # one sample per wall-clock second
+        self._last_sample = 0.0
         self.lock = threading.Lock()
+        self.kinds = [dict(name=k.name, label=k.label, work_time=k.work_time,
+                           two_point=k.two_point, energy=list(k.work_energy))
+                      for k in KINDS.values()]
+        c = SwarmConfig()   # the shared defaults the robot and allocator nodes run with
+        self.limits = dict(low=c.low_battery_return, reserve=c.reserve, floor=c.safety_floor,
+                           resume=c.resume_charge)
 
         self.create_subscription(SwarmState, '/swarm_state', self._on_state, 5)
         self.create_subscription(SwarmEvent, '/swarm_events', self._on_event, 50)
@@ -52,30 +64,53 @@ class DashboardNode(Node):
 
     def _on_state(self, m: SwarmState):
         snap = {
-            'robots': [dict(id=r.id, x=r.x, y=r.y, battery=round(r.battery, 1), state=r.state,
-                            workload=r.workload, task=r.current_task_id) for r in m.robots],
-            'tasks': [dict(id=t.id, x=t.x, y=t.y, priority=t.priority, status=t.status,
-                           work_cost=round(t.work_cost, 1), est=round(t.est_energy, 1),
-                           robot=t.assigned_to) for t in m.tasks],
-            'bases': [dict(id=b.id, x=b.x, y=b.y) for b in m.bases],
+            'ts': m.stamp.sec + m.stamp.nanosec * 1e-9,   # allocator time of this snapshot
+            'robots': [dict(id=r.id, x=round(r.x, 1), y=round(r.y, 1), battery=round(r.battery, 1),
+                            state=r.state, workload=r.workload, task=r.current_task_id,
+                            carrying=r.carrying, eta=round(r.eta, 1),
+                            progress=round(r.progress, 3), kind=r.task_kind,
+                            next=r.queued_task_id, drain=round(r.true_drain, 3),
+                            drain_est=round(r.drain_est, 3), drain_n=r.drain_n) for r in m.robots],
+            'tasks': [dict(id=t.id, x=round(t.x, 1), y=round(t.y, 1), priority=t.priority,
+                           status=t.status, work_cost=round(t.work_cost, 1),
+                           est=round(t.est_energy, 1), robot=t.assigned_to, kind=t.kind or 'pick',
+                           dx=round(t.dx, 1) if t.has_drop else None,
+                           dy=round(t.dy, 1) if t.has_drop else None,
+                           work_time=round(t.work_time, 1), handoffs=t.handoffs,
+                           relocated=t.relocated, root=t.root, leg=t.leg, legs=t.legs)
+                      for t in m.tasks],
+            'bases': [dict(id=b.id, x=b.x, y=b.y,
+                           bays=[dict(id=i, x=round(bay_point((b.x, b.y), i)[0], 1),
+                                      y=round(bay_point((b.x, b.y), i)[1], 1))
+                                 for i in range(1, BAYS_PER_BASE + 1)])
+                      for b in m.bases],
             'stats': dict(fleet=m.fleet_size, active=m.active_tasks, completed=m.completed_count,
-                          handoffs=m.handoff_count, avg_battery=round(m.avg_battery, 1),
+                          handoffs=m.handoff_count, relays=m.relay_count,
+                          avg_battery=round(m.avg_battery, 1),
                           auto_gen=m.auto_gen, speed=round(m.sim_speed, 1)),
         }
+        now = time.monotonic()
         with self.lock:
             self.state = snap
+            if now - self._last_sample >= 1.0:
+                self._last_sample = now
+                self.history.append(dict(t=round(now, 1), completed=m.completed_count,
+                                         battery=round(m.avg_battery, 1),
+                                         handoffs=m.handoff_count, open=m.active_tasks))
 
     def _on_event(self, m: SwarmEvent):
         if m.kind == 'completed':
             return  # too chatty for the log; counted in stats
-        t = m.stamp.sec % 100000
         with self.lock:
-            self.events.appendleft({'t': t, 'kind': m.kind, 'text': m.text})
+            self.events.appendleft({'t': time.strftime('%H:%M:%S', time.localtime(m.stamp.sec)),
+                                    'kind': m.kind, 'robot': m.robot_id, 'task': m.task_id,
+                                    'text': m.text})
 
     def snapshot(self):
         with self.lock:
             return {**(self.state or {'robots': [], 'tasks': [], 'bases': [], 'stats': {}}),
-                    'events': list(self.events)}
+                    'events': list(self.events), 'history': list(self.history),
+                    'kinds': self.kinds, 'limits': self.limits}
 
     def _call(self, client, req, timeout=2.0):
         if not client.wait_for_service(timeout_sec=timeout):
@@ -89,10 +124,15 @@ class DashboardNode(Node):
         client.call_async(req).add_done_callback(cb)
         return box.get('r') if done.wait(timeout) else None
 
-    def add_task(self, x, y, priority, work_cost):
-        req = AddTask.Request(x=float(x), y=float(y), priority=int(priority), work_cost=float(work_cost))
+    def add_task(self, x, y, priority, work_cost=0.0, kind='pick', dx=None, dy=None):
+        has_drop = dx is not None and dy is not None
+        req = AddTask.Request(x=float(x), y=float(y), priority=int(priority),
+                              work_cost=float(work_cost or 0.0), kind=str(kind or 'pick'),
+                              has_drop=has_drop, dx=float(dx) if has_drop else 0.0,
+                              dy=float(dy) if has_drop else 0.0)
         res = self._call(self.add_task_cli, req)
-        return {'ok': bool(res and res.success), 'task_id': res.task_id if res else -1}
+        return {'ok': bool(res and res.success), 'task_id': res.task_id if res else -1,
+                'message': res.message if res else 'allocator not reachable'}
 
     def set_autogen(self, enabled):
         res = self._call(self.autogen_cli, SetBool.Request(data=bool(enabled)))
@@ -135,7 +175,8 @@ def make_handler(node: DashboardNode):
                 body = json.loads(self.rfile.read(n) or b'{}')
                 if self.path == '/api/task':
                     out = node.add_task(body['x'], body['y'], body.get('priority', 1),
-                                        body.get('work_cost', 0))
+                                        body.get('work_cost', 0), body.get('kind', 'pick'),
+                                        body.get('dx'), body.get('dy'))
                 elif self.path == '/api/battery':
                     out = node.set_battery(body['robot_id'], body['battery'])
                 elif self.path == '/api/speed':

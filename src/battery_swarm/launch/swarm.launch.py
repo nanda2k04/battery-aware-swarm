@@ -1,11 +1,10 @@
-import math
-
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
 from battery_swarm.core.config import DEFAULT_BASES
+from battery_swarm.core.energy import bay_point
 
 
 def _build(context, *_):
@@ -24,17 +23,13 @@ def _build(context, *_):
         Node(package='battery_swarm', executable='dashboard_node', name='dashboard',
              output='screen', parameters=[{'port': port, 'sim_speed': speed}]),
     ]
-    # Spread robots evenly around the bases.
+    # Each robot starts parked in its own bay at one of the bases.
     for i in range(n):
-        bx, by = DEFAULT_BASES[i % len(DEFAULT_BASES)]
-        slot = i // len(DEFAULT_BASES)
-        ang = slot * 1.1
+        bx, by = bay_point(DEFAULT_BASES[i % len(DEFAULT_BASES)], i + 1)
         nodes.append(Node(
             package='battery_swarm', executable='robot_node', name=f'robot_{i + 1}',
             output='log',
-            parameters=[common, {'robot_id': i + 1,
-                                 'start_x': bx + 22 * math.cos(ang) * (1 + slot // 3),
-                                 'start_y': by + 22 * math.sin(ang) * (1 + slot // 3)}]))
+            parameters=[common, {'robot_id': i + 1, 'start_x': bx, 'start_y': by}]))
     return nodes
 
 
@@ -43,7 +38,7 @@ def generate_launch_description():
         DeclareLaunchArgument('robots', default_value='18'),
         DeclareLaunchArgument('port', default_value='8080'),
         DeclareLaunchArgument('auto_gen', default_value='true'),
-        DeclareLaunchArgument('auto_gen_rate', default_value='0.8'),
+        DeclareLaunchArgument('auto_gen_rate', default_value='0.5'),
         DeclareLaunchArgument('sim_speed', default_value='3.0'),
         OpaqueFunction(function=_build),
     ])

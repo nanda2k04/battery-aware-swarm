@@ -1,125 +1,472 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Battery Swarm</title>
+<meta name="color-scheme" content="dark">
 <style>
-:root{--bg:#0f1218;--panel:#181d27;--line:#262d3b;--fg:#e6e9ef;--mute:#8b94a7;--ok:#3ecf8e;--warn:#f5a623;--bad:#ef5350;--acc:#4da3ff}
-@media (prefers-color-scheme: light){:root{--bg:#f4f6fa;--panel:#fff;--line:#dde2ea;--fg:#1a2030;--mute:#667086}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif}
-header{display:flex;gap:20px;flex-wrap:wrap;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
-header h1{font-size:16px;margin:0 12px 0 0}.stat b{font-size:18px;display:block}.stat span{color:var(--mute);font-size:12px}
-main{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:12px;padding:12px 16px}
-@media(max-width:900px){main{grid-template-columns:1fr}}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
-.card h2{font-size:12px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute);margin:0 0 8px}
-canvas{width:100%;height:auto;display:block;border-radius:6px;background:var(--bg);cursor:pointer}
-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
-td,th{padding:3px 6px;text-align:left;border-bottom:1px solid var(--line)}th{color:var(--mute);font-weight:500;font-size:12px}
-tbody tr{cursor:pointer}tbody tr:hover{background:var(--line)}tr.sel{background:#4da3ff33}
-.bar{height:8px;background:var(--line);border-radius:4px;overflow:hidden;min-width:70px}.bar i{display:block;height:100%}
-.badge{display:inline-block;min-width:34px;text-align:center;font-weight:700;border-radius:11px;padding:1px 6px;border:2px solid var(--ok)}
-.badge.EXECUTING,.badge.WORKING{border-color:var(--acc)}.badge.RETURNING,.badge.CHARGING{border-color:var(--warn)}.badge.DEAD{border-color:var(--bad)}
-.EXECUTING,.WORKING{color:var(--acc)}.RETURNING,.CHARGING{color:var(--warn)}.DEAD{color:var(--bad)}.IDLE{color:var(--ok)}
-.log{max-height:260px;overflow:auto;font:12px ui-monospace,monospace}.log div{padding:2px 0;border-bottom:1px solid var(--line)}
-.handoff{color:var(--warn)}.deferred{color:var(--mute)}.infeasible{color:var(--bad)}
-form,.row{display:flex;gap:6px;flex-wrap:wrap;align-items:end}label{font-size:11px;color:var(--mute);display:block}
-input,button{font:inherit;padding:4px 6px;border-radius:5px;border:1px solid var(--line);background:var(--bg);color:var(--fg);width:76px}
-button{width:auto;cursor:pointer}button.pri,button.on{background:var(--acc);border-color:var(--acc);color:#fff}
-.legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--mute);font-size:12px;margin-top:8px}
-.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:middle}
-#detail{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:13px}#detail span{color:var(--mute)}
-#tip{position:fixed;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px;display:none;z-index:5}
+/* One dark theme (control-room style). Colour = attention: normal is neutral, amber = caution, red = critical. */
+:root{--bg:#12151c;--panel:#1a1f2a;--panel2:#202634;--line:#2a3140;--fg:#e8ebf1;--mute:#9aa3b5;--faint:#6b7486;
+  --blue:#4da3ff;--teal:#2dd4bf;--amber:#ffb302;--red:#ff5a5a;--idle:#8b94a7;--neutral:#d6dbe4}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+h1{font-size:17px;margin:0;font-weight:650;letter-spacing:.01em}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:.07em;color:var(--mute);margin:0;font-weight:600}
+header{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;padding:12px 18px;border-bottom:1px solid var(--line)}
+.sub{color:var(--mute);font-size:13px}
+.pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:3px 10px;border-radius:99px;background:var(--panel);border:1px solid var(--line);color:var(--mute)}
+.pill i{width:8px;height:8px;border-radius:50%;background:var(--teal)}
+.pill.stale i{background:var(--amber)}.pill.down i{background:var(--red)}.pill.down{color:var(--red)}
+.controls{margin-left:auto;display:flex;gap:16px;align-items:center;flex-wrap:wrap}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+.seg button{border:0;border-radius:0;border-right:1px solid var(--line);background:var(--panel)}.seg button:last-child{border-right:0}
+button{font:inherit;font-size:13px;padding:5px 10px;border-radius:7px;border:1px solid var(--line);background:var(--panel);color:var(--fg);cursor:pointer}
+button:hover{background:var(--panel2)}button.on{background:var(--blue);border-color:var(--blue);color:#06101f;font-weight:600}
+button.pri{background:var(--blue);border-color:var(--blue);color:#06101f;font-weight:600}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+input,select{font:inherit;font-size:13px;padding:5px 7px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg);width:78px}
+select{width:auto}
+label{display:block;font-size:11px;color:var(--mute);margin-bottom:2px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;padding:12px 18px 0}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:9px 12px;min-width:0}
+.kpi .v{font-size:24px;font-weight:650;font-variant-numeric:tabular-nums;line-height:1.15}
+.kpi .k{font-size:12px;color:var(--mute)}.kpi .c{font-size:12px;color:var(--mute);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi .row1{display:flex;justify-content:space-between;align-items:flex-end;gap:6px}
+.kpi svg{width:84px;height:26px;flex:none}
+.kpi.alert{border-color:var(--red)}.kpi.alert .v{color:var(--red)}
+.warn{color:var(--amber)}.crit{color:var(--red)}
+main{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(360px,1fr);gap:12px;padding:12px 18px 18px}
+@media(max-width:1150px){main{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;min-width:0}
+.card-h{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;flex-wrap:wrap}
+.stack{display:flex;flex-direction:column;gap:12px;min-width:0;min-height:0}
+/* Big boxes keep their size; only their contents change. The robots card takes whatever height
+   is left in the right column (so it always lines up with the map card) and scrolls inside. */
+.fill{flex:1 1 0;min-height:240px;display:flex;flex-direction:column}
+.fill .scroll{flex:1 1 0;min-height:0;max-height:none}
+.fixed{height:400px;display:flex;flex-direction:column}
+.fixed .scroll,.fixed .log{flex:1 1 0;min-height:0;max-height:none}
+canvas{display:block;width:100%;aspect-ratio:1000/600;height:auto;border-radius:7px;background:#0e1117;cursor:default}
+canvas.placing{cursor:crosshair}.dim{opacity:.45;transition:opacity .3s}
+.toggles{display:flex;gap:6px}.toggles button{font-size:12px;padding:3px 9px}
+.legend{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px 14px;margin-top:10px;font-size:12px;color:var(--mute)}
+@media(max-width:700px){.legend{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.legend b{display:block;color:var(--fg);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.06em;margin-bottom:2px}
+.legend span{display:flex;align-items:center;gap:6px;white-space:nowrap}.legend svg{width:16px;height:16px;flex:none}
+.form{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.form .hint{font-size:12px;color:var(--mute);flex-basis:100%}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:13px}
+th{color:var(--mute);font-weight:500;font-size:11px;text-transform:uppercase;letter-spacing:.05em;text-align:left;padding:4px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:4px 6px;border-bottom:1px solid #222836;white-space:nowrap}
+.num{text-align:right}
+tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tr.sel{background:#4da3ff22;box-shadow:inset 3px 0 var(--blue)}
+.scroll{max-height:340px;overflow:auto}
+.st{display:inline-flex;align-items:center;gap:6px}
+.dot{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;font-size:10px;color:#0b0e14;font-weight:700;flex:none}
+.bb{position:relative;width:74px;height:8px;background:#2a3140;border-radius:4px;display:inline-block;vertical-align:middle}
+.bb i{position:absolute;left:0;top:0;bottom:0;border-radius:4px}
+.bb b{position:absolute;top:-2px;bottom:-2px;width:1px;background:var(--mute)}
+.pb{width:56px;height:6px;background:#2a3140;border-radius:3px;display:inline-block;vertical-align:middle;overflow:hidden}.pb i{display:block;height:100%;background:var(--blue)}
+.k-glyph{display:inline-block;width:14px;text-align:center;color:var(--neutral)}
+#detail{display:grid;grid-template-columns:86px minmax(0,1fr);grid-auto-rows:22px;column-gap:14px;row-gap:2px;font-size:13px;align-items:center}
+#detail>span{color:var(--mute)}
+#detail>div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}   /* one line per row, always */
+#detail .none{color:var(--faint)}
+.empty{color:var(--mute);font-size:13px}
+.ops{display:flex;gap:8px;align-items:end;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.chips{display:flex;gap:6px;flex-wrap:wrap}.chips button{font-size:12px;padding:2px 9px;border-radius:99px}
+.chips button.off{opacity:.45;text-decoration:line-through}
+.log{max-height:300px;overflow:auto;font-size:12.5px}
+.log div{display:grid;grid-template-columns:62px 16px 1fr;gap:6px;padding:4px 2px;border-bottom:1px solid #222836;cursor:pointer}
+.log div:hover{background:var(--panel2)}.log time{color:var(--faint);font-variant-numeric:tabular-nums}
+.log.hide-assigned .assigned,.log.hide-deferred .deferred,.log.hide-handoff .handoff,.log.hide-infeasible .infeasible,.log.hide-relay .relay{display:none}
+.sev-assigned{color:var(--blue)}.sev-relay{color:var(--teal)}.sev-deferred{color:var(--amber)}.sev-handoff{color:var(--amber)}.sev-infeasible{color:var(--red)}
+#tip{position:fixed;pointer-events:none;background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:6px 9px;font-size:12px;display:none;z-index:5;max-width:280px}
+@media (prefers-reduced-motion: reduce){*{transition:none!important}}
 </style></head><body>
-<header><h1>Battery Swarm</h1>
- <div class="stat"><b id="s-fleet">0</b><span>robots</span></div>
- <div class="stat"><b id="s-avg">0%</b><span>avg battery</span></div>
- <div class="stat"><b id="s-active">0</b><span>open tasks</span></div>
- <div class="stat"><b id="s-done">0</b><span>completed</span></div>
- <div class="stat"><b id="s-hand">0</b><span>handoffs</span></div>
- <div class="row" style="margin-left:auto"><span style="color:var(--mute)">sim speed</span>
-  <button class="spd" data-s="1">1x</button><button class="spd" data-s="3">3x</button><button class="spd" data-s="5">5x</button><button class="spd" data-s="10">10x</button>
-  <button id="auto">auto tasks</button></div>
+<header>
+ <div><h1>Battery Swarm</h1><div class="sub">battery-aware task allocation &middot; ROS&nbsp;2</div></div>
+ <span class="pill" id="conn" role="status"><i></i><span>connecting&hellip;</span></span>
+ <div class="controls">
+  <div><label>Simulation speed</label><div class="seg" id="speed"><button data-s="1">1&times;</button><button data-s="3">3&times;</button><button data-s="5">5&times;</button></div></div>
+  <div><label>Task generation</label><button id="auto">Auto tasks</button></div>
+ </div>
 </header>
+
+<section class="kpis" aria-label="Fleet summary">
+ <div class="kpi" id="k-fleet"><div class="k">Robots</div><div class="v">&ndash;</div><div class="c">&nbsp;</div></div>
+ <div class="kpi" id="k-batt"><div class="k">Average battery</div><div class="row1"><div class="v">&ndash;</div><svg></svg></div><div class="c">&nbsp;</div></div>
+ <div class="kpi" id="k-open"><div class="k">Open tasks</div><div class="row1"><div class="v">&ndash;</div><svg></svg></div><div class="c">&nbsp;</div></div>
+ <div class="kpi" id="k-done"><div class="k">Completed</div><div class="row1"><div class="v">&ndash;</div><svg></svg></div><div class="c">&nbsp;</div></div>
+ <div class="kpi" id="k-hand"><div class="k">Handoffs</div><div class="v">&ndash;</div><div class="c">&nbsp;</div></div>
+</section>
+
 <main>
- <section class="card"><h2>Map &mdash; click a robot to select it</h2><canvas id="map" width="1000" height="600"></canvas>
-  <div class="legend">
-   <span><i class="dot" style="background:var(--ok)"></i>battery &gt;50%</span><span><i class="dot" style="background:var(--warn)"></i>25&ndash;50%</span><span><i class="dot" style="background:var(--bad)"></i>&lt;25%</span>
-   <span>ring: <b style="color:var(--acc)">blue</b> working &middot; <b style="color:var(--warn)">yellow</b> returning/charging &middot; <b style="color:var(--ok)">green</b> idle</span>
-   <span>&#9632; base &nbsp; &#9679; task (green=assigned, orange=waiting)</span>
-  </div>
-  <form id="addf" style="margin-top:8px">
-   <div><label>x</label><input name="x" value="500"></div><div><label>y</label><input name="y" value="300"></div>
-   <div><label>priority</label><input name="priority" value="3"></div><div><label>work %</label><input name="work_cost" value="5"></div>
-   <button class="pri">add task</button>
-  </form></section>
- <section class="card"><h2>Selected robot</h2><div id="detail"><span>none</span><i>click a robot on the map or a row below</i></div>
-  <div class="row" style="margin-top:8px"><div><label>force battery %</label><input id="fb-val" value="12"></div><button id="fb">apply to selected</button></div>
-  <h2 style="margin-top:14px">Robots</h2>
-  <table><thead><tr><th>robot</th><th>state</th><th>battery</th><th></th><th>task</th><th>done</th></tr></thead><tbody id="robots"></tbody></table></section>
- <section class="card"><h2>Tasks</h2><table><thead><tr><th>task</th><th>status</th><th>prio</th><th>cost %</th><th>robot</th></tr></thead><tbody id="tasks"></tbody></table></section>
- <section class="card"><h2>Events (auctions, deferrals, handoffs)</h2><div class="log" id="log"></div></section>
+ <section class="card">
+  <div class="card-h"><h2>Warehouse map</h2>
+   <div class="toggles"><button id="t-labels" class="on" aria-pressed="true">Labels</button><button id="t-routes" class="on" aria-pressed="true">Routes</button></div></div>
+  <canvas id="map" aria-label="Map of robots, tasks and charging bases"></canvas>
+  <div class="legend" id="legend"></div>
+  <form class="form" id="addf" autocomplete="off">
+   <div><label for="f-kind">Task kind</label><select id="f-kind" name="kind"></select></div>
+   <div><label for="f-x">Pickup x</label><input id="f-x" name="x" value="300" inputmode="numeric"></div>
+   <div><label for="f-y">Pickup y</label><input id="f-y" name="y" value="150" inputmode="numeric"></div>
+   <div class="drop"><label for="f-dx">Drop-off x</label><input id="f-dx" name="dx" value="800" inputmode="numeric"></div>
+   <div class="drop"><label for="f-dy">Drop-off y</label><input id="f-dy" name="dy" value="450" inputmode="numeric"></div>
+   <div><label for="f-p">Priority 1&ndash;5</label><input id="f-p" name="priority" value="3" inputmode="numeric"></div>
+   <div><label for="f-w">Work energy %</label><input id="f-w" name="work_cost" placeholder="auto"></div>
+   <button type="button" id="place">Place on map</button>
+   <button class="pri">Add task</button>
+   <div class="hint" id="f-hint"></div>
+  </form>
+ </section>
+
+ <div class="stack">
+  <section class="card"><div class="card-h"><h2>Selected robot</h2><span class="sub" id="d-hint">click a robot on the map or a row below</span></div>
+   <div id="detail"></div>
+   <div class="ops"><div><label for="fb-val">Force battery %</label><input id="fb-val" value="8"></div><button id="fb" disabled>Apply to selected</button>
+    <span class="sub" style="font-size:12px">demo: forces a mid-task handoff</span></div>
+  </section>
+  <section class="card fill"><div class="card-h"><h2>Robots</h2>
+   <div class="toggles"><button id="sort-att" class="on">Needs attention first</button><button id="sort-id">By ID</button></div></div>
+   <div class="scroll"><table><thead><tr><th>Robot</th><th>State</th><th class="num">Battery</th><th></th><th>Task</th><th>Progress</th><th class="num">ETA s</th><th class="num" title="learned drain estimate (true hidden value)">Drain &times;</th><th class="num">Done</th></tr></thead><tbody id="robots"></tbody></table></div>
+  </section>
+ </div>
+
+ <section class="card fixed"><div class="card-h"><h2>Tasks <span class="sub" id="t-count"></span></h2></div>
+  <div class="scroll"><table><thead><tr><th>Task</th><th>Kind</th><th>Route</th><th>Status</th><th class="num">Prio</th><th class="num">Work s</th><th class="num">Est %</th><th>Robot</th><th class="num">Handoffs</th></tr></thead><tbody id="tasks"></tbody></table></div>
+ </section>
+
+ <section class="card fixed"><div class="card-h"><h2>Events</h2>
+  <div class="chips" id="chips"><button data-k="assigned">&#9679; Assigned</button><button data-k="deferred">&#9680; Waiting</button><button data-k="handoff">&#9650; Handoff</button><button data-k="relay">&#8644; Relay</button><button data-k="infeasible">&#10005; Infeasible</button></div></div>
+  <div class="log" id="log" role="log" aria-live="polite"></div>
+ </section>
 </main>
 <div id="tip"></div>
+
 <script>
-const $=id=>document.getElementById(id), col=b=>b>50?'#3ecf8e':b>25?'#f5a623':'#ef5350';
-const ring=s=>s==='EXECUTING'||s==='WORKING'?'#4da3ff':s==='RETURNING'||s==='CHARGING'?'#f5a623':s==='DEAD'?'#ef5350':'#3ecf8e';
-const post=(p,b)=>fetch(p,{method:'POST',body:JSON.stringify(b)});
-let auto=false,sel=null,S={robots:[],tasks:[],bases:[],stats:{}};
-$('addf').onsubmit=e=>{e.preventDefault();const f=Object.fromEntries(new FormData(e.target));
-  post('/api/task',Object.fromEntries(Object.entries(f).map(([k,v])=>[k,+v])))};
-$('auto').onclick=()=>post('/api/autogen',{enabled:!auto});
-document.querySelectorAll('.spd').forEach(b=>b.onclick=()=>post('/api/speed',{speed:+b.dataset.s}));
-$('fb').onclick=()=>{if(sel!=null)post('/api/battery',{robot_id:sel,battery:+$('fb-val').value})};
-document.addEventListener('keydown',e=>{if(e.key==='Escape'){sel=null;render()}});
-const select=id=>{sel=sel===id?null:id;render()};
+'use strict';
+const $ = id => document.getElementById(id);
+const C = {bg:'#0e1117', line:'#2a3140', fg:'#e8ebf1', mute:'#9aa3b5', faint:'#6b7486', blue:'#4da3ff', teal:'#2dd4bf',
+           amber:'#ffb302', red:'#ff5a5a', idle:'#8b94a7', neutral:'#d6dbe4', pad:'#4da3ff'};
+let LIM = {low:35, reserve:20, floor:5, resume:80};
+const W = 1000, H = 600, POLL = 100, DELAY = 0.25;   // poll 10 Hz; draw 250 ms behind the newest snapshot
+const ACTIVE = new Set(['EXECUTING','WORKING','CARRYING']);
+const GLYPH = {IDLE:'', EXECUTING:'▶', WORKING:'●', CARRYING:'■', RETURNING:'↩', CHARGING:'⚡', DEAD:'✕'};
+const STATE_LABEL = {IDLE:'Idle', EXECUTING:'Driving to task', WORKING:'Working', CARRYING:'Carrying load', RETURNING:'Returning to charge', CHARGING:'Charging', DEAD:'Battery dead'};
+const KG = {pick:'●', transport:'◆', scan:'▲', restock:'✚'};
+let KLABEL = {pick:'Pick', transport:'Transport', scan:'Inventory scan', restock:'Restock'};
+const stateCol = s => ACTIVE.has(s) ? C.blue : (s === 'RETURNING' || s === 'CHARGING') ? C.teal : s === 'DEAD' ? C.red : C.idle;
+const battCol = b => b < LIM.reserve ? C.red : b < LIM.low ? C.amber : C.neutral;
+const battCls = b => b < LIM.reserve ? 'crit' : b < LIM.low ? 'warn' : '';
+const post = (p, b) => fetch(p, {method:'POST', body:JSON.stringify(b)}).then(r => r.json()).catch(() => ({ok:false}));
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
-function mapPos(ev){const c=$('map'),r=c.getBoundingClientRect(),k=1000/r.width;return[(ev.clientX-r.left)*k,(ev.clientY-r.top)*k,k]}
-function robotAt(ev){const[x,y,k]=mapPos(ev);let best=null,bd=22;
-  S.robots.forEach(r=>{const d=Math.hypot(r.x-x,r.y-y);if(d<bd){bd=d;best=r}});return best}
-$('map').onclick=ev=>{const r=robotAt(ev);if(r)select(r.id);else{sel=null;render()}};
-$('map').onmousemove=ev=>{const r=robotAt(ev),t=$('tip');
-  if(r){t.style.display='block';t.style.left=ev.clientX+14+'px';t.style.top=ev.clientY+14+'px';
-    t.innerHTML=`<b>Robot ${r.id}</b> &middot; ${r.state}<br>battery ${r.battery}% &middot; done ${r.workload}`+(r.task>0?`<br>task ${r.task}`:'')}
-  else t.style.display='none'};
-$('map').onmouseleave=()=>$('tip').style.display='none';
+let S = {robots:[], tasks:[], bases:[], stats:{}, events:[], history:[], kinds:[]};
+let sel = null, selTask = null, sortMode = 'att', showLabels = true, showRoutes = true;
+let lastOk = 0, placing = null, place = {}, hoverTask = null;
+/* Snapshot interpolation: keep timestamped snapshots and draw robots DELAY seconds in the past,
+   interpolating between the two snapshots either side of that instant. Uneven poll timing and
+   network jitter then no longer show up as speed jumps. */
+const snaps = [];          // [{ts, pos: Map(id -> [x, y])}], oldest first
+let clockOffset = null;    // allocator clock - browser clock (seconds), smoothed
 
-function draw(){const c=$('map'),g=c.getContext('2d');g.clearRect(0,0,1000,600);
-  const rb=Object.fromEntries(S.robots.map(r=>[r.id,r])),tb=Object.fromEntries(S.tasks.map(t=>[t.id,t]));
-  S.robots.forEach(r=>{const t=tb[r.task];if(t&&r.task>0){g.strokeStyle=r.id===sel?'#ffffff':'#8b94a755';g.lineWidth=r.id===sel?2:1;
-    g.setLineDash([5,4]);g.beginPath();g.moveTo(r.x,r.y);g.lineTo(t.x,t.y);g.stroke()}});
-  g.setLineDash([]);g.lineWidth=1;
-  S.bases.forEach(b=>{g.fillStyle='#4da3ff';g.fillRect(b.x-16,b.y-16,32,32);g.fillStyle='#fff';g.font='bold 12px sans-serif';
-    g.textAlign='center';g.fillText('BASE '+b.id,b.x,b.y+4)});
-  S.tasks.forEach(t=>{g.fillStyle=t.status==='Infeasible'?'#ef5350':t.status==='Assigned'?'#3ecf8e':'#f5a623';
-    g.beginPath();g.arc(t.x,t.y,4+t.priority,0,7);g.fill();
-    g.fillStyle='#8b94a7';g.font='10px sans-serif';g.textAlign='left';g.fillText('T'+t.id,t.x+8+t.priority,t.y+3)});
-  S.robots.forEach(r=>{const s=r.id===sel;
-    if(s){g.strokeStyle='#fff';g.lineWidth=3;g.beginPath();g.arc(r.x,r.y,22,0,7);g.stroke()}
-    g.fillStyle=r.state==='DEAD'?'#555':col(r.battery);g.beginPath();g.arc(r.x,r.y,13,0,7);g.fill();
-    g.strokeStyle=ring(r.state);g.lineWidth=3;g.beginPath();g.arc(r.x,r.y,13,0,7);g.stroke();
-    g.fillStyle='#000';g.font='bold 13px sans-serif';g.textAlign='center';g.fillText(r.id,r.x,r.y+4.5);
-    if(s){g.fillStyle='#fff';g.font='bold 12px sans-serif';g.fillText('R'+r.id+' '+r.battery+'%',r.x,r.y-28)}});
-  g.textAlign='left'}
+/* ---------- canvas: crisp at any devicePixelRatio, drawing in 1000x600 map units ---------- */
+const cv = $('map'), g = cv.getContext('2d');
+let scale = 1;
+function fit(){ const cssW = cv.clientWidth || 1000, dpr = window.devicePixelRatio || 1;
+  scale = cssW / W; cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssW * H / W * dpr);
+  g.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0); }
+new ResizeObserver(fit).observe(cv); fit();
+const px = n => n / scale;                                    // CSS px -> map units
+function label(t, x, y, size = 11, fg = C.fg, align = 'left', weight = 600){
+  g.font = `${weight} ${px(size)}px system-ui, sans-serif`; g.textAlign = align; g.textBaseline = 'middle';
+  g.lineJoin = 'round'; g.lineWidth = px(size * 0.5); g.strokeStyle = C.bg; g.strokeText(t, x, y);
+  g.fillStyle = fg; g.fillText(t, x, y); }
+function arrow(x1, y1, x2, y2, head = px(8)){ const a = Math.atan2(y2 - y1, x2 - x1);
+  g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+  g.beginPath(); g.moveTo(x2, y2); g.lineTo(x2 - head * Math.cos(a - 0.45), y2 - head * Math.sin(a - 0.45));
+  g.moveTo(x2, y2); g.lineTo(x2 - head * Math.cos(a + 0.45), y2 - head * Math.sin(a + 0.45)); g.stroke(); }
+function line(x1, y1, x2, y2, col, w, dash){ g.strokeStyle = col; g.lineWidth = px(w); g.setLineDash(dash ? dash.map(px) : []);
+  g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke(); g.setLineDash([]); }
+function shape(kind, x, y, r){ g.beginPath();
+  if (kind === 'transport'){ g.moveTo(x, y - r * 1.2); g.lineTo(x + r * 1.2, y); g.lineTo(x, y + r * 1.2); g.lineTo(x - r * 1.2, y); g.closePath(); }
+  else if (kind === 'scan'){ g.moveTo(x, y - r * 1.25); g.lineTo(x + r * 1.15, y + r * 0.85); g.lineTo(x - r * 1.15, y + r * 0.85); g.closePath(); }
+  else if (kind === 'restock'){ const a = r * 0.42, b = r * 1.1;
+    g.moveTo(x - a, y - b); g.lineTo(x + a, y - b); g.lineTo(x + a, y - a); g.lineTo(x + b, y - a); g.lineTo(x + b, y + a); g.lineTo(x + a, y + a);
+    g.lineTo(x + a, y + b); g.lineTo(x - a, y + b); g.lineTo(x - a, y + a); g.lineTo(x - b, y + a); g.lineTo(x - b, y - a); g.lineTo(x - a, y - a); g.closePath(); }
+  else g.arc(x, y, r, 0, 2 * Math.PI); }
+function taskMark(t, x, y, emph){
+  const r = (t.priority >= 4 ? 7.5 : t.priority >= 3 ? 6.5 : 5.5);
+  const bad = t.status === 'Infeasible', assigned = t.status === 'Assigned' || t.status === 'Queued';
+  if (t.status === 'Blocked'){ shape(t.kind, x, y, r * 0.8); g.strokeStyle = 'rgba(214,219,228,0.45)'; g.lineWidth = px(1.2);
+    g.setLineDash([px(2), px(2)]); g.stroke(); g.setLineDash([]); return; }          // relay leg, load not here yet
+  shape(t.kind, x, y, r);
+  if (assigned){ g.fillStyle = emph ? C.fg : '#7d8799'; g.fill(); }
+  else { g.fillStyle = C.bg; g.fill(); }
+  g.strokeStyle = bad ? C.red : emph ? C.fg : assigned ? '#7d8799' : C.neutral; g.lineWidth = px(emph ? 2.2 : 1.6); g.stroke();
+  if (bad){ line(x - r * .6, y - r * .6, x + r * .6, y + r * .6, C.red, 1.6); line(x - r * .6, y + r * .6, x + r * .6, y - r * .6, C.red, 1.6); } }
+function pos(r){
+  if (clockOffset == null || snaps.length < 2) return [r.x, r.y];
+  const t = performance.now() / 1000 + clockOffset - DELAY;
+  let i = snaps.length - 2;
+  while (i > 0 && snaps[i].ts > t) i--;
+  const a = snaps[i], b = snaps[i + 1], pa = a.pos.get(r.id), pb = b.pos.get(r.id);
+  if (!pa || !pb) return pb || pa || [r.x, r.y];
+  const k = Math.max(0, Math.min(1, (t - a.ts) / Math.max(1e-3, b.ts - a.ts)));
+  if (Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) > 150) return k < 0.5 ? pa : pb;   // a jump (e.g. restart): don't glide
+  return [pa[0] + (pb[0] - pa[0]) * k, pa[1] + (pb[1] - pa[1]) * k]; }
+function bayOf(rid, x, y){ let best = null, bd = Infinity;
+  S.bases.forEach(b => { const d = Math.hypot(b.x - x, b.y - y); if (d < bd){ bd = d; best = b; } });
+  // robots dock at any free charger, so show the one nearest to (x, y)
+  let bay = null, d2 = Infinity; (best ? best.bays || [] : []).forEach(p => { const d = Math.hypot(p.x - x, p.y - y); if (d < d2){ d2 = d; bay = p; } });
+  return bay ? [bay.x, bay.y] : best ? [best.x, best.y] : null; }
 
-function detail(){const r=S.robots.find(x=>x.id===sel);
-  if(!r){$('detail').innerHTML='<span>none</span><i>click a robot on the map or a row below</i>';return}
-  let near=Infinity,nb=null;S.bases.forEach(b=>{const d=Math.hypot(b.x-r.x,b.y-r.y);if(d<near){near=d;nb=b}});
-  const t=S.tasks.find(x=>x.id===r.task);
-  $('detail').innerHTML=`<span>robot</span><b>R${r.id}</b><span>state</span><b class="${r.state}">${r.state}</b>
-   <span>battery</span><b style="color:${col(r.battery)}">${r.battery}%</b><span>position</span>${r.x.toFixed(0)}, ${r.y.toFixed(0)}
-   <span>nearest base</span>BASE ${nb?nb.id:'-'} (${near.toFixed(0)} units)<span>completed</span>${r.workload}
-   <span>task</span>${t?`T${t.id} at (${t.x.toFixed(0)}, ${t.y.toFixed(0)}), est. ${t.est}% battery, work ${t.work_cost}%`:'none'}`}
+function draw(){
+  g.clearRect(0, 0, W, H);
+  const tb = new Map(S.tasks.map(t => [t.id, t]));
+  // 1. static: base pads and bays
+  S.bases.forEach(b => { const rad = Math.max(40, ...(b.bays || []).map(p => Math.hypot(p.x - b.x, p.y - b.y) + 18));
+    g.fillStyle = 'rgba(77,163,255,0.06)'; g.beginPath(); g.arc(b.x, b.y, rad, 0, 7); g.fill();
+    g.strokeStyle = 'rgba(77,163,255,0.35)'; g.lineWidth = px(1); g.setLineDash([px(4), px(4)]); g.stroke(); g.setLineDash([]);
+    (b.bays || []).forEach(p => { g.fillStyle = 'rgba(214,219,228,0.22)'; g.beginPath(); g.arc(p.x, p.y, px(2), 0, 7); g.fill(); }); });
+  // 2. route hints (all robots, faint) and transport legs
+  if (showRoutes){
+    // pickup -> drop-off only for transports in progress (waiting ones show it on hover/select)
+    S.tasks.forEach(t => { if (t.dx == null || t.status !== 'Assigned' || t.id === selTask) return;
+      g.strokeStyle = 'rgba(214,219,228,0.30)'; g.lineWidth = px(1.2); arrow(t.x, t.y, t.dx, t.dy); });
+    S.robots.forEach(r => { if (r.id === sel || r.task <= 0) return; const t = tb.get(r.task); if (!t) return;
+      const [x, y] = pos(r), tg = r.carrying && t.dx != null ? [t.dx, t.dy] : [t.x, t.y];
+      line(x, y, tg[0], tg[1], 'rgba(77,163,255,0.35)', 1, [4, 4]);
+      const q = tb.get(r.next); if (q){ const e = t.dx != null ? [t.dx, t.dy] : [t.x, t.y];   // claimed next task
+        line(e[0], e[1], q.x, q.y, 'rgba(77,163,255,0.30)', 1, [1.5, 3]); } }); }
+  // 3. tasks (drop-off squares, then markers)
+  if (hoverTask && hoverTask.dx != null && hoverTask.id !== selTask){ g.strokeStyle = C.neutral; g.lineWidth = px(1.6); arrow(hoverTask.x, hoverTask.y, hoverTask.dx, hoverTask.dy); }
+  const st0 = S.tasks.find(t => t.id === selTask);
+  if (st0 && st0.dx != null && !(S.robots.find(r => r.id === sel && r.task === st0.id))){ g.strokeStyle = C.fg; g.lineWidth = px(2.2); arrow(st0.x, st0.y, st0.dx, st0.dy); }
+  S.tasks.forEach(t => { if (t.dx == null || !(t.status === 'Assigned' || t.id === selTask || t === hoverTask)) return; const s = px(4.5);
+    g.fillStyle = C.bg; g.strokeStyle = t.id === selTask ? C.fg : C.neutral; g.lineWidth = px(1.4); g.fillRect(t.dx - s, t.dy - s, 2 * s, 2 * s); g.strokeRect(t.dx - s, t.dy - s, 2 * s, 2 * s); });
+  S.tasks.forEach(t => taskMark(t, t.x, t.y, t.id === selTask));
+  // 4. selected robot: full route = to target, loaded leg, back to its own bay (the three mission-energy terms)
+  const sr = S.robots.find(r => r.id === sel);
+  if (sr){ const [x, y] = pos(sr), t = tb.get(sr.task);
+    const by = bayOf(sr.id, x, y);
+    if (t){ const end = t.dx != null ? [t.dx, t.dy] : [t.x, t.y];
+      if (!sr.carrying) line(x, y, t.x, t.y, C.fg, 2, [6, 5]);
+      g.strokeStyle = C.fg; g.lineWidth = px(2.2); if (t.dx != null) arrow(sr.carrying ? x : t.x, sr.carrying ? y : t.y, t.dx, t.dy);
+      const q = tb.get(sr.next);
+      if (q){ line(end[0], end[1], q.x, q.y, C.blue, 2, [1.5, 4]); }
+      const fin = q ? (q.dx != null ? [q.dx, q.dy] : [q.x, q.y]) : end;
+      const home = bayOf(sr.id, fin[0], fin[1]); if (home) line(fin[0], fin[1], home[0], home[1], C.teal, 1.8, [1.5, 4]);
+    } else if (by && (sr.state === 'RETURNING')) line(x, y, by[0], by[1], C.teal, 1.8, [1.5, 4]);
+    if (by && sr.state === 'RETURNING'){ g.strokeStyle = C.teal; g.lineWidth = px(1.5); g.beginPath(); g.arc(by[0], by[1], 15, 0, 7); g.stroke(); } }
+  // 5. robots: body hue + glyph = state, outer arc length = battery
+  S.robots.forEach(r => { const [x, y] = pos(r), col = stateCol(r.state), R = 11;
+    g.lineWidth = px(3.2); g.strokeStyle = 'rgba(214,219,228,0.14)'; g.beginPath(); g.arc(x, y, R + 4.5, 0, 7); g.stroke();
+    if (r.state !== 'DEAD' && r.battery > 0){ g.strokeStyle = battCol(r.battery); g.beginPath();
+      g.arc(x, y, R + 4.5, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.min(1, r.battery / 100)); g.stroke(); }
+    g.beginPath(); g.arc(x, y, R, 0, 7);
+    if (r.state === 'IDLE'){ g.fillStyle = '#1d2330'; g.fill(); g.strokeStyle = C.idle; g.lineWidth = px(2); g.stroke(); }
+    else { g.fillStyle = r.state === 'DEAD' ? '#5a1f23' : col; g.fill(); if (r.state === 'DEAD'){ g.strokeStyle = C.red; g.lineWidth = px(2); g.stroke(); } }
+    const gl = GLYPH[r.state]; if (gl){ g.font = `700 ${px(r.state === 'CHARGING' ? 12 : 10)}px system-ui, sans-serif`;
+      g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = r.state === 'DEAD' ? C.red : '#0b0e14'; g.fillText(gl, x, y + px(0.5)); }
+    if (r.id === sel){ g.strokeStyle = C.fg; g.lineWidth = px(2); g.beginPath(); g.arc(x, y, R + 10, 0, 7); g.stroke(); } });
+  // 6. placement preview for the add-task form
+  if (place.x != null){ g.strokeStyle = C.amber; g.lineWidth = px(2); g.beginPath(); g.arc(place.x, place.y, 9, 0, 7); g.stroke();
+    if (place.dx != null){ arrow(place.x, place.y, place.dx, place.dy); } }
+  // 7. all text last, with halos
+  S.bases.forEach(b => { const rad = Math.max(40, ...(b.bays || []).map(p => Math.hypot(p.x - b.x, p.y - b.y) + 18));
+    label('Base ' + (b.id + 1), b.x, b.y - rad - 9, 11, '#9fc9ff', 'center'); });
+  if (showLabels) S.robots.forEach(r => { const [x, y] = pos(r); label(String(r.id), x + 14, y - 13, 11, r.id === sel ? C.fg : C.mute); });
+  if (sr){ const [x, y] = pos(sr); label(`R${sr.id} · ${Math.round(sr.battery)}%`, x, y - 34, 12, C.fg, 'center', 700); }
+  const st = S.tasks.find(t => t.id === selTask); if (st) label('T' + st.id, st.x + 11, st.y + 1, 11, C.fg);
+}
+function frame(){ draw(); requestAnimationFrame(frame); }
+requestAnimationFrame(frame);
+
+/* ---------- legend drawn with the same glyphs as the map ---------- */
+function svgDot(fill, stroke, glyph, gc = '#0b0e14'){ return `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.2" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>${glyph ? `<text x="8" y="11.2" font-size="8" text-anchor="middle" fill="${gc}" font-weight="700">${glyph}</text>` : ''}</svg>`; }
+function svgArc(col, frac){ const a = -Math.PI / 2 + 2 * Math.PI * frac, x = 8 + 6.5 * Math.cos(a), y = 8 + 6.5 * Math.sin(a);
+  return `<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.5" fill="none" stroke="rgba(214,219,228,.18)" stroke-width="2.4"/><path d="M8 1.5 A6.5 6.5 0 ${frac > .5 ? 1 : 0} 1 ${x.toFixed(2)} ${y.toFixed(2)}" fill="none" stroke="${col}" stroke-width="2.4"/></svg>`; }
+function svgShape(kind, filled){ const f = filled ? '#7d8799' : C.bg, s = filled ? '#7d8799' : C.neutral;
+  const p = {pick:'<circle cx="8" cy="8" r="5"/>', transport:'<path d="M8 2 L14 8 L8 14 L2 8Z"/>', scan:'<path d="M8 2 L14 13 L2 13Z"/>',
+    restock:'<path d="M6 2h4v4h4v4h-4v4H6v-4H2V6h4z"/>'}[kind];
+  return `<svg viewBox="0 0 16 16"><g fill="${f}" stroke="${s}" stroke-width="1.5">${p}</g></svg>`; }
+function legend(){ $('legend').innerHTML = `
+ <div><b>Robot state</b><span>${svgDot('#1d2330', C.idle, '')} Idle</span><span>${svgDot(C.blue, C.blue, '▶')} Driving / working</span><span>${svgDot(C.blue, C.blue, '■')} Carrying load</span><span>${svgDot(C.teal, C.teal, '⚡')} Returning / charging</span><span>${svgDot('#5a1f23', C.red, '✕', C.red)} Dead</span></div>
+ <div><b>Battery (ring)</b><span>${svgArc(C.neutral, .8)} ≥ ${LIM.low}% ok</span><span>${svgArc(C.amber, .3)} &lt; ${LIM.low}% goes to charge</span><span>${svgArc(C.red, .12)} &lt; ${LIM.reserve}% critical</span></div>
+ <div><b>Task kind</b><span>${svgShape('pick')} Pick</span><span>${svgShape('transport')} Transport → □ drop-off</span><span>${svgShape('scan')} Inventory scan</span><span>${svgShape('restock')} Restock</span></div>
+ <div><b>Task status &amp; routes</b><span>${svgShape('pick')} Waiting (outline)</span><span>${svgShape('pick', true)} Assigned / next (filled)</span><span><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.5" fill="none" stroke="rgba(214,219,228,.6)" stroke-dasharray="2 2" stroke-width="1.3"/></svg> Relay leg, waiting</span><span><svg viewBox="0 0 16 16"><path d="M1 8h14" stroke="${C.fg}" stroke-dasharray="3 2" stroke-width="1.6"/></svg> To target</span><span><svg viewBox="0 0 16 16"><path d="M1 8h14" stroke="${C.teal}" stroke-dasharray="1 3" stroke-width="2"/></svg> Back to a charger</span></div>`; }
+
+/* ---------- map interaction ---------- */
+function mapPos(ev){ const r = cv.getBoundingClientRect(), k = W / r.width; return [(ev.clientX - r.left) * k, (ev.clientY - r.top) * k]; }
+function hit(ev){ const [x, y] = mapPos(ev); let best = null, bd = 20;
+  S.robots.forEach(r => { const [rx, ry] = pos(r), d = Math.hypot(rx - x, ry - y); if (d < bd){ bd = d; best = {robot:r}; } });
+  if (!best) S.tasks.forEach(t => { const d = Math.hypot(t.x - x, t.y - y); if (d < 12 && d < bd){ bd = d; best = {task:t}; } });
+  return best; }
+cv.addEventListener('click', ev => {
+  if (placing){ const [x, y] = mapPos(ev).map(Math.round);
+    if (placing === 'pickup'){ place = {x, y}; $('f-x').value = x; $('f-y').value = y;
+      if ($('f-kind').value === 'transport'){ placing = 'drop'; hint(); return; } }
+    else { place.dx = x; place.dy = y; $('f-dx').value = x; $('f-dy').value = y; }
+    placing = null; cv.classList.remove('placing'); $('place').classList.remove('on'); hint(); return; }
+  const h = hit(ev);
+  if (h && h.robot) selectRobot(h.robot.id);
+  else if (h && h.task) selectTask(h.task.id);
+  else { sel = null; selTask = null; render(); } });
+cv.addEventListener('mousemove', ev => { const h = placing ? null : hit(ev), t = $('tip');
+  hoverTask = h && h.task ? h.task : null;
+  if (!h){ t.style.display = 'none'; return; }
+  t.style.display = 'block'; t.style.left = ev.clientX + 14 + 'px'; t.style.top = ev.clientY + 14 + 'px';
+  if (h.robot){ const r = h.robot; t.innerHTML = `<b>Robot ${r.id}</b> · ${STATE_LABEL[r.state] || r.state}<br>Battery <span class="${battCls(r.battery)}">${r.battery.toFixed(0)}%</span> · ${r.workload} done` +
+      (r.task > 0 ? `<br>${KLABEL[r.kind] || 'Task'} T${r.task} · ${Math.round(r.progress * 100)}% · ~${r.eta.toFixed(0)} s left` : ''); }
+  else { const k = h.task; t.innerHTML = `<b>${KLABEL[k.kind]} T${k.id}</b> · ${k.status}<br>Priority ${k.priority} · work ${k.work_time}s, ${k.work_cost}% · est ${k.est}%` +
+      (k.dx != null ? `<br>(${k.x.toFixed(0)}, ${k.y.toFixed(0)}) → (${k.dx.toFixed(0)}, ${k.dy.toFixed(0)})` : ''); } });
+cv.addEventListener('mouseleave', () => { $('tip').style.display = 'none'; hoverTask = null; });
+function selectRobot(id){ sel = sel === id ? null : id; const r = S.robots.find(x => x.id === sel); selTask = r && r.task > 0 ? r.task : null; render(); }
+function selectTask(id){ selTask = selTask === id ? null : id; const t = S.tasks.find(x => x.id === selTask); sel = t && t.robot > 0 ? t.robot : null; render(); }
+document.addEventListener('keydown', e => { if (e.key === 'Escape'){ sel = selTask = null; placing = null; place = {}; cv.classList.remove('placing'); $('place').classList.remove('on'); hint(); render(); } });
+
+/* ---------- controls ---------- */
+function toggle(btn, get, set){ $(btn).onclick = () => { set(!get()); $(btn).classList.toggle('on', get()); $(btn).setAttribute('aria-pressed', get()); }; }
+toggle('t-labels', () => showLabels, v => showLabels = v);
+toggle('t-routes', () => showRoutes, v => showRoutes = v);
+$('sort-att').onclick = () => { sortMode = 'att'; $('sort-att').classList.add('on'); $('sort-id').classList.remove('on'); render(); };
+$('sort-id').onclick = () => { sortMode = 'id'; $('sort-id').classList.add('on'); $('sort-att').classList.remove('on'); render(); };
+$('auto').onclick = () => post('/api/autogen', {enabled: !S.stats.auto_gen});
+document.querySelectorAll('#speed button').forEach(b => b.onclick = () => post('/api/speed', {speed: +b.dataset.s}));
+$('fb').onclick = () => { if (sel != null) post('/api/battery', {robot_id: sel, battery: +$('fb-val').value}); };
+document.querySelectorAll('#chips button').forEach(b => b.onclick = () => { b.classList.toggle('off'); $('log').classList.toggle('hide-' + b.dataset.k); });
+$('place').onclick = () => { placing = placing ? null : 'pickup'; place = {}; cv.classList.toggle('placing', !!placing); $('place').classList.toggle('on', !!placing); hint(); };
+function hint(){ const k = $('f-kind').value, ks = (S.kinds || []).find(x => x.name === k);
+  document.querySelectorAll('.drop').forEach(d => d.style.display = k === 'transport' ? '' : 'none');
+  $('f-hint').textContent = placing === 'pickup' ? 'Click the map to set the ' + (k === 'transport' ? 'pickup point.' : 'task location.')
+    : placing === 'drop' ? 'Now click the map to set the drop-off point.'
+    : ks ? `${ks.label}: ${ks.work_time}s of work, ${ks.energy[0]}–${ks.energy[1]}% battery for the work itself` + (ks.two_point ? '; travel while loaded costs more.' : '.') : ''; }
+$('f-kind').onchange = hint;
+$('addf').onsubmit = async e => { e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
+  const body = {kind: f.kind, x: +f.x, y: +f.y, priority: Math.max(1, Math.min(5, +f.priority || 1)), work_cost: f.work_cost ? +f.work_cost : 0};
+  if (f.kind === 'transport'){ body.dx = +f.dx; body.dy = +f.dy; }
+  const r = await post('/api/task', body); $('f-hint').textContent = r.ok ? `Added T${r.task_id}.` : `Not added: ${r.message || 'error'}`; place = {}; };
+
+/* ---------- tables: update rows in place (keeps hover and scroll) ---------- */
+function sync(tbody, items, key, html, cls){ const have = new Map([...tbody.children].map(tr => [tr.dataset.k, tr])), order = [];
+  items.forEach(it => { const k = String(key(it)); let tr = have.get(k); const h = html(it);
+    if (!tr){ tr = document.createElement('tr'); tr.dataset.k = k; } if (tr._h !== h){ tr.innerHTML = h; tr._h = h; }
+    tr.className = cls ? cls(it) : ''; have.delete(k); order.push(tr); });
+  have.forEach(tr => tr.remove());
+  order.forEach((tr, i) => { if (tbody.children[i] !== tr) tbody.insertBefore(tr, tbody.children[i] || null); }); }
+const bullet = b => `<span class="bb" title="${b.toFixed(0)}%"><i style="width:${Math.max(0, Math.min(100, b))}%;background:${battCol(b)}"></i><b style="left:${LIM.low}%"></b><b style="left:${LIM.resume}%"></b></span>`;
+const stDot = s => `<span class="dot" style="background:${s === 'IDLE' ? '#1d2330' : s === 'DEAD' ? '#5a1f23' : stateCol(s)};${s === 'IDLE' ? 'box-shadow:inset 0 0 0 2px ' + C.idle : ''};color:${s === 'DEAD' ? C.red : '#0b0e14'}">${GLYPH[s] || ''}</span>`;
+const att = r => r.state === 'DEAD' ? 0 : r.battery < LIM.reserve ? 1 : r.battery < LIM.low ? 2 : r.state === 'RETURNING' ? 3 : r.state === 'CHARGING' ? 4 : ACTIVE.has(r.state) ? 5 : 6;
+$('robots').onclick = e => { const tr = e.target.closest('tr'); if (tr) selectRobot(+tr.dataset.k); };
+$('tasks').onclick = e => { const tr = e.target.closest('tr'); if (tr) selectTask(+tr.dataset.k); };
+$('log').onclick = e => { const d = e.target.closest('div[data-r]'); if (d && +d.dataset.r > 0) selectRobot(+d.dataset.r); };
+
+function spark(svg, vals, col){ if (!svg || vals.length < 2){ if (svg) svg.innerHTML = ''; return; }
+  const lo = Math.min(...vals), hi = Math.max(...vals), span = hi - lo || 1, n = vals.length;
+  const pts = vals.map((v, i) => `${(i / (n - 1) * 82 + 1).toFixed(1)},${(24 - (v - lo) / span * 22).toFixed(1)}`).join(' ');
+  svg.setAttribute('viewBox', '0 0 84 26'); svg.innerHTML = `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="1.6" stroke-linejoin="round"/>`; }
+function kpi(id, v, c, alert){ const el = $(id); el.querySelector('.v').innerHTML = v; el.querySelector('.c').innerHTML = c; el.classList.toggle('alert', !!alert); }
 
 function render(){
-  $('robots').innerHTML=S.robots.map(r=>`<tr class="${r.id===sel?'sel':''}" onclick="select(${r.id})"><td><span class="badge ${r.state}">R${r.id}</span></td>
-    <td class="${r.state}">${r.state}</td><td>${r.battery}%</td>
-    <td><div class="bar"><i style="width:${r.battery}%;background:${col(r.battery)}"></i></div></td><td>${r.task>0?'T'+r.task:''}</td><td>${r.workload}</td></tr>`).join('');
-  $('tasks').innerHTML=S.tasks.slice().sort((a,b)=>a.id-b.id).slice(0,40).map(t=>`<tr><td>T${t.id}</td><td>${t.status}</td><td>${t.priority}</td><td>${t.est}</td><td>${t.robot>0?'R'+t.robot:''}</td></tr>`).join('');
-  detail();draw()}
+  const R = S.robots, T = S.tasks, st = S.stats || {}, hist = S.history || [];
+  // KPI tiles, each with context
+  const lost = R.filter(r => r.state === 'DEAD').length, charging = R.filter(r => r.state === 'CHARGING' || r.state === 'RETURNING').length,
+        busy = R.filter(r => ACTIVE.has(r.state)).length, low = R.filter(r => r.state !== 'DEAD' && r.battery < LIM.low).length;
+  const minB = R.length ? Math.min(...R.filter(r => r.state !== 'DEAD').map(r => r.battery)) : 0;
+  kpi('k-fleet', `${R.length - lost}<span class="sub"> / ${R.length}</span>`, `${busy} busy · ${charging} charging · ` + (lost ? `<span class="crit">${lost} lost</span>` : '0 lost'), lost > 0);
+  kpi('k-batt', `${(st.avg_battery ?? 0).toFixed(0)}%`, `lowest ${isFinite(minB) ? minB.toFixed(0) : '–'}%` + (low ? ` · <span class="warn">${low} below ${LIM.low}%</span>` : ''));
+  const waiting = T.filter(t => t.status === 'Pending').length, infeas = T.filter(t => t.status === 'Infeasible').length,
+        queued = T.filter(t => t.status === 'Queued').length;
+  kpi('k-open', T.length, `${waiting} waiting · ${queued} next · ${T.length - waiting - infeas - queued} in progress` + (infeas ? ` · <span class="crit">${infeas} infeasible</span>` : ''));
+  let rate = '';
+  if (hist.length > 5){ const a = hist[Math.max(0, hist.length - 31)], b = hist[hist.length - 1], dt = b.t - a.t;
+    if (dt > 0) rate = `${((b.completed - a.completed) / dt * 60).toFixed(0)} per minute (wall clock)`; }
+  kpi('k-done', st.completed ?? 0, rate || 'collecting rate…');
+  const per100 = st.completed ? (st.handoffs / st.completed * 100) : 0;
+  kpi('k-hand', st.handoffs ?? 0, `${per100.toFixed(1)} per 100 jobs · ${st.relays ?? 0} planned relays`);
+  spark($('k-batt').querySelector('svg'), hist.map(h => h.battery), C.neutral);
+  spark($('k-open').querySelector('svg'), hist.map(h => h.open), C.mute);
+  const deltas = hist.slice(1).map((h, i) => h.completed - hist[i].completed); spark($('k-done').querySelector('svg'), deltas, C.blue);
+  // header controls
+  $('auto').classList.toggle('on', !!st.auto_gen); $('auto').textContent = st.auto_gen ? 'Auto tasks: on' : 'Auto tasks: off';
+  document.querySelectorAll('#speed button').forEach(b => b.classList.toggle('on', +b.dataset.s === st.speed));
+  // robots table
+  const rows = R.slice().sort((a, b) => sortMode === 'att' ? (att(a) - att(b) || a.battery - b.battery || a.id - b.id) : a.id - b.id);
+  sync($('robots'), rows, r => r.id, r => `<td><span class="st">${stDot(r.state)}<b>R${r.id}</b></span></td>
+    <td>${STATE_LABEL[r.state] || r.state}</td><td class="num ${battCls(r.battery)}">${r.battery.toFixed(0)}%</td><td>${bullet(r.battery)}</td>
+    <td>${r.task > 0 ? `<span class="k-glyph">${KG[r.kind] || ''}</span> T${r.task}` + (r.next > 0 ? ` <span class="sub">→ T${r.next}</span>` : '') : '<span class="sub">–</span>'}</td>
+    <td>${r.task > 0 ? `<span class="pb"><i style="width:${(r.progress * 100).toFixed(0)}%"></i></span>` : ''}</td>
+    <td class="num">${r.task > 0 ? r.eta.toFixed(0) : ''}</td>
+    <td class="num">${r.drain_n ? r.drain_est.toFixed(2) : '<span class="sub">–</span>'} <span class="sub">(${r.drain.toFixed(2)})</span></td><td class="num">${r.workload}</td>`, r => r.id === sel ? 'sel' : '');
+  // tasks table: open work first (waiting, then in progress), highest priority first
+  const order = {Infeasible:0, Pending:1, Queued:2, Assigned:3, Blocked:4};
+  const tasks = T.slice().sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3) || b.priority - a.priority || a.id - b.id).slice(0, 40);
+  $('t-count').textContent = T.length > 40 ? `(${T.length}, first 40 shown)` : `(${T.length})`;
+  sync($('tasks'), tasks, t => t.id, t => `<td><b>T${t.id}</b></td><td><span class="k-glyph">${KG[t.kind] || ''}</span> ${KLABEL[t.kind] || t.kind}${t.legs > 1 ? ` <span class="sub" title="relay leg of job T${t.root}">leg ${t.leg}/${t.legs}</span>` : ''}</td>
+    <td class="sub">(${t.x.toFixed(0)}, ${t.y.toFixed(0)})${t.dx != null ? ` → (${t.dx.toFixed(0)}, ${t.dy.toFixed(0)})` : ''}${t.relocated ? ' <span class="warn" title="load set down part-way">↻</span>' : ''}</td>
+    <td class="${t.status === 'Infeasible' ? 'crit' : t.status === 'Pending' ? 'warn' : ''}">${t.status === 'Pending' ? 'Waiting' : t.status === 'Assigned' ? 'In progress' : t.status === 'Queued' ? 'Next for R' + t.robot : t.status === 'Blocked' ? 'Waits for leg ' + (t.leg - 1) : t.status}</td>
+    <td class="num">${t.priority}</td><td class="num">${t.work_time}</td><td class="num">${t.est.toFixed(1)}</td>
+    <td>${t.robot > 0 ? 'R' + t.robot : ''}</td><td class="num ${t.handoffs ? 'warn' : ''}">${t.handoffs || ''}</td>`, t => t.id === selTask ? 'sel' : '');
+  detail();
+}
 
-async function tick(){try{S=await (await fetch('/api/state')).json();const st=S.stats||{};auto=!!st.auto_gen;
-  $('s-fleet').textContent=st.fleet??0;$('s-avg').textContent=(st.avg_battery??0)+'%';$('s-active').textContent=st.active??0;
-  $('s-done').textContent=st.completed??0;$('s-hand').textContent=st.handoffs??0;$('auto').textContent='auto tasks: '+(auto?'on':'off');
-  document.querySelectorAll('.spd').forEach(b=>b.classList.toggle('on',+b.dataset.s===st.speed));
-  $('log').innerHTML=S.events.map(e=>`<div class="${e.kind}">${e.text}</div>`).join('');render()}catch(e){}}
-setInterval(tick,300);tick();
+/* The selected-robot panel always shows the same 11 one-line rows, so it never changes size:
+   values update, and a row with nothing to report shows a dash. */
+const DETAIL_ROWS = ['Robot', 'State', 'Battery', 'Position', 'Task', 'Route', 'Progress', 'Energy', 'Next', 'Drain', 'Completed'];
+const NONE = '<span class="none">–</span>';
+function detail(){ const r = S.robots.find(x => x.id === sel); $('fb').disabled = !r;
+  $('d-hint').textContent = r ? 'Esc to clear' : 'click a robot on the map or a row below';
+  const v = {};
+  if (r){
+    let near = Infinity, nb = null; S.bases.forEach(b => { const d = Math.hypot(b.x - r.x, b.y - r.y); if (d < near){ near = d; nb = b; } });
+    const t = S.tasks.find(x => x.id === r.task), q = S.tasks.find(x => x.id === r.next);
+    v.Robot = `<b>R${r.id}</b>`;
+    v.State = `<span class="st">${stDot(r.state)} ${STATE_LABEL[r.state] || r.state}</span>`;
+    v.Battery = `<b class="${battCls(r.battery)}">${r.battery.toFixed(1)}%</b> ${bullet(r.battery)} <span class="sub">ticks ${LIM.low}% / ${LIM.resume}%</span>`;
+    v.Position = `(${r.x.toFixed(0)}, ${r.y.toFixed(0)}) · Base ${nb ? nb.id + 1 : '–'}, ${near.toFixed(0)} units`;
+    if (t){
+      v.Task = `<span class="k-glyph">${KG[t.kind]}</span> ${KLABEL[t.kind]} T${t.id} · priority ${t.priority}`;
+      v.Route = `(${t.x.toFixed(0)}, ${t.y.toFixed(0)})${t.dx != null ? ` → (${t.dx.toFixed(0)}, ${t.dy.toFixed(0)})` : ''}${r.carrying ? ' · <b>carrying load</b>' : ''}`;
+      v.Progress = `<span class="pb"><i style="width:${(r.progress * 100).toFixed(0)}%"></i></span> ${(r.progress * 100).toFixed(0)}% · ~${r.eta.toFixed(0)} s left`;
+      v.Energy = `needs ${t.est.toFixed(1)}% incl. trip to a charger · work ${t.work_cost}% over ${t.work_time} s`;
+    }
+    if (r.next > 0) v.Next = `<span class="k-glyph">${q ? KG[q.kind] : ''}</span> ${q ? KLABEL[q.kind] : ''} T${r.next} · starts after T${r.task}`;
+    v.Drain = `${r.drain_n ? `learned <b>${r.drain_est.toFixed(2)}×</b> (${r.drain_n} missions)` : 'learning… prior 1.15×'} · true ${r.drain.toFixed(2)}×`;
+    v.Completed = `${r.workload} tasks`;
+  }
+  const html = DETAIL_ROWS.map(k => `<span>${k}</span><div${k === 'Drain' ? ' title="True value shown for the demo only; the allocator never sees it."' : ''}>${v[k] || NONE}</div>`).join('');
+  if ($('detail')._h !== html){ $('detail').innerHTML = html; $('detail')._h = html; } }
+
+/* ---------- event log: append new lines only ---------- */
+const seen = new Set();
+const SEV = {assigned:'●', deferred:'◐', handoff:'▲', infeasible:'✕', relay:'⇄'};
+function logEvents(evts){ const box = $('log'), fresh = [];
+  for (const e of evts){ const k = e.t + '|' + e.text; if (seen.has(k)) break; seen.add(k); fresh.push(e); }
+  for (let i = fresh.length - 1; i >= 0; i--){ const e = fresh[i], d = document.createElement('div');
+    d.className = e.kind; d.dataset.r = e.robot ?? -1;
+    d.innerHTML = `<time>${esc(e.t)}</time><span class="sev-${e.kind}">${SEV[e.kind] || '·'}</span><span>${esc(e.text)}</span>`;
+    box.prepend(d); }
+  while (box.children.length > 120) box.lastChild.remove(); }
+
+/* ---------- polling + connection status ---------- */
+let inFlight = false;
+async function tick(){
+  if (inFlight) return; inFlight = true;
+  try { const r = await fetch('/api/state', {cache:'no-store'}); if (!r.ok) throw 0; const d = await r.json(); const now = performance.now();
+    if (d.ts && (!snaps.length || d.ts > snaps[snaps.length - 1].ts)){
+      snaps.push({ts: d.ts, pos: new Map(d.robots.map(rb => [rb.id, [rb.x, rb.y]]))});
+      while (snaps.length > 30) snaps.shift();
+      const off = d.ts - now / 1000;                       // fetch jitter is smoothed away
+      clockOffset = clockOffset == null || Math.abs(off - clockOffset) > 2 ? off : clockOffset * 0.95 + off * 0.05; }
+    if (d.limits) LIM = d.limits;
+    if (d.kinds && d.kinds.length && !$('f-kind').options.length){ d.kinds.forEach(k => { KLABEL[k.name] = k.label;
+      $('f-kind').add(new Option(`${KG[k.name] || ''} ${k.label} (${k.work_time}s)`, k.name)); }); }
+    const first = !S.kinds.length; S = d; lastOk = Date.now(); if (first){ legend(); hint(); }
+    logEvents(d.events || []); render(); } catch (e) { /* shown by the connection pill */ } finally { inFlight = false; } }
+function conn(){ const age = (Date.now() - lastOk) / 1000, p = $('conn');
+  const down = !lastOk || age > 5, stale = !down && age > 1.5;
+  p.className = 'pill' + (down ? ' down' : stale ? ' stale' : '');
+  p.lastElementChild.textContent = !lastOk ? 'connecting…' : down ? `disconnected · last data ${age.toFixed(0)} s ago` : stale ? `stale · ${age.toFixed(1)} s` : 'live';
+  cv.classList.toggle('dim', down && !!lastOk); }
+setInterval(tick, POLL); setInterval(conn, 500); tick(); legend(); hint(); detail();
 </script></body></html>
