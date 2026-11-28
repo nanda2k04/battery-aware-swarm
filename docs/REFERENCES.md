@@ -36,6 +36,15 @@ These are not papers, but a few parameters come from them:
   a constraint — the pattern behind our finish-time bids.
 - **Roy, Nigam, Adan, de Koster, Resing** — Kiva-style warehouse queueing model: replenishment
   takes about 6× as long as a pick, used to sanity-check the restock time.
+- **Warehouse layout** (the structured floor, `core/layout.py`): the standard flow receiving →
+  put-away → storage → picking → packing → shipping and the U-shaped plan
+  ([Flexport](https://www.flexport.com/blog/everything-you-need-to-know-about-warehouse-processes/),
+  [Shopify](https://www.shopify.com/blog/warehouse-design)); about 70 % of the floor for storage
+  ([Logistics Cluster](https://log.logcluster.org/en/print-preview/124)); storage in the middle with
+  stations at the edge and one-way lanes in Kiva-style robot warehouses
+  ([D'Andrea, IEEE CSS](https://IEEECSS.org/sites/ieeecss/files/2019-06/IoCT2-SS-DAndrea-1.pdf),
+  [All About Lean](https://www.allaboutlean.com/amazon-kiva-storage-strategies/)); replenishment from
+  reserve to forward pick and cycle counts at the shelf (Oracle WMS docs).
 - Dashboard readability: WCAG 2.1 (contrast, never colour alone), the ISA-101 operator-console
   practice of keeping normal states neutral, and Open-RMF's web dashboard.
 

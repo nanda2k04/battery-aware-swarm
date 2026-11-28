@@ -244,6 +244,46 @@ What differs is the **task**:
 
 ---
 
+## 5c. The warehouse floor (`core/layout.py`)
+
+The default floor is a structured warehouse instead of an open floor with tasks anywhere. It
+follows the standard flow *receiving → put-away → storage → picking → packing → shipping* in a
+**U shape** (all docks on one wall), the shape guides recommend for small sites
+(sources in `REFERENCES.md`, "Warehouse layout").
+
+```
+ y=0    [ Charging 1: 12 bays ]            [ Charging 2: 12 bays ]      back cross-aisle
+ y=120  | ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |   RESERVE STORAGE (8 rack rows)
+ y=260                                                              middle cross-aisle
+ y=320  | ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |   FORWARD PICK (8 rack rows)
+ y=440                                                              front cross-aisle
+ y=505  [ Receiving ]      [ Packing ]       [ Shipping ]           docks (south wall)
+```
+
+- **Racks** (`#`) are 30 wide, **aisles** 80 wide (three robot widths: a robot can pass one
+  working at a rack face). Racks are **solid**: the local planner never moves a robot deeper into
+  one (`Warehouse.penetration`).
+- **One-way aisles**, alternating south/north (as in Kiva-style robot warehouses). The first
+  version had two-way aisles: robots met head-on at the aisle ends, crawled, and two ran out of
+  battery in a doorway, which then blocked a third. One-way aisles removed that (no deaths).
+- **Routes.** The floor is a ladder of open areas (cross-aisles, aisles). A route is a polyline
+  through the aisle ends, with an approach point 20 units outside each end so robots enter
+  straight. `Warehouse.route(a, b)` tries every aisle in both overall directions (no graph search,
+  ~15 µs), so **every distance in the energy model, bids and ETAs is a route length**
+  (`EnergyModel.dist`). Robots recompute their route each step, so being pushed aside never
+  leaves them on a stale path, and they skip waypoints they are already past.
+- **Charging stations**: 2 × 12 bays along the back wall, every bay facing the cross-aisle (no
+  bay can be walled in). A robot docks at the free bay with the shortest route.
+- **Where tasks appear** (`Warehouse.random_task`): pick and restock at a forward-pick shelf face;
+  scan at a reserve (60 %) or forward shelf; transport is put-away *receiving → shelf* (50 %),
+  order *forward shelf → packing* (25 %) or dispatch *packing → shipping* (25 %). Hand-placed
+  points are moved out of racks to the nearest face (`snap`).
+- **Cost of realism**: routes are longer than straight lines. At the live rate (0.5 tasks/s) the
+  fleet keeps up; under saturation it completes ~12 % fewer jobs than the open floor, and long
+  put-aways are more often split into relay legs.
+- `LAYOUT=open docker compose up` (ROS parameter `warehouse_layout = 0`) gives the original open
+  floor with three round pads. All results in §12 were measured on that floor.
+
 ## 6. The robot state machine (`core/robot_model.py`)
 
 **Transport adds one state.** `EXECUTING (to pickup) → WORKING (load) → CARRYING (to drop-off) →
@@ -553,7 +593,12 @@ trend line), **Open tasks** (waiting / claimed next / in progress / infeasible +
 
 ### Map
 Crisp on high-DPI screens; labels have a dark halo and are drawn last so robots never hide them.
-Base pads show their 20 charging bays. **Smooth motion:** the allocator publishes `/swarm_state`
+The warehouse floor plan is drawn underneath: dock zones, racks with shelf lines, one-way chevrons
+in every aisle, and the two charging rows (open floor: base pads with their 20 bays). Routes are
+drawn along the aisles, as the server computes them. **Zoom** 100–400 % with − / +, pinch,
+⌘/Ctrl + scroll or double-click (the % button resets); drag to pan when zoomed in. A plain scroll
+still scrolls the page and shows how to zoom. Shapes scale with the zoom, text does not. Robots are
+drawn at their real footprint (the outer edge of the battery ring = radius 13). **Smooth motion:** the allocator publishes `/swarm_state`
 at 10 Hz with a timestamp; the page polls every 100 ms and draws robots 250 ms in the past,
 interpolating between the two snapshots around that moment (snapshot interpolation, as in
 networked games). The earlier stutter came from 5 Hz data polled every 300 ms: each poll got one
@@ -613,7 +658,7 @@ factor so the load scales with the speed. Default is 3× (`SIM_SPEED` env /
 
 | Layer | How |
 |---|---|
-| Unit + headless (no ROS) | `pytest src/battery_swarm/test` — **49 tests**: energy (return trip, loaded leg), task kinds, transport load→carry→unload, set-down and carry-on, robot (refuse, abort, recharge, idle top-up, charging at 0 %), allocator (skip low battery, defer, infeasible, reassign, no refuse/re-offer loop), risk gate (margin grows with mission, ε ordering, ε = 0 legacy), finish-time queueing (near busy robot beats far idle one; both missions budgeted; abort releases the queued task), relays (legs serviceable, unblock in order, count once, relay points off the pads), drain learning (hungry vs efficient robot learned; gate changes per robot), free-bay docking (walled-in inner bay), collision avoidance, 18-robot swarm runs |
+| Unit + headless (no ROS) | `pytest src/battery_swarm/test` — **54 tests**: warehouse routes never cross a rack and obey one-way aisles, routing around a rack, hand-placed points moved out of racks, tasks spawn in their zones, 18-robot warehouse run with no deaths or rack contact; energy (return trip, loaded leg), task kinds, transport load→carry→unload, set-down and carry-on, robot (refuse, abort, recharge, idle top-up, charging at 0 %), allocator (skip low battery, defer, infeasible, reassign, no refuse/re-offer loop), risk gate (margin grows with mission, ε ordering, ε = 0 legacy), finish-time queueing (near busy robot beats far idle one; both missions budgeted; abort releases the queued task), relays (legs serviceable, unblock in order, count once, relay points off the pads), drain learning (hungry vs efficient robot learned; gate changes per robot), free-bay docking (walled-in inner bay), collision avoidance, 18-robot swarm runs |
 | Does the gate keep its promise? | `scripts/risk_calibration.py` |
 | Which feature helps how much? | `scripts/compare_policies.py` (ablation, 95 % CIs) |
 | End-to-end on real ROS 2 | `scripts/smoke.sh`: force a working robot to 8 %, require it gives the task back and a *different* robot completes it — PASS after every change |
@@ -686,8 +731,8 @@ a normal approximation, not a guarantee.
 
 ## 13. Limitations and honest caveats
 
-- **Simulation, not physics.** Robots are discs that avoid each other, but there are no
-  walls/obstacles, wheel dynamics, or Gazebo. Avoidance is reactive and relies on
+- **Simulation, not physics.** Robots are discs that avoid each other and the racks, but there
+  are no outer walls as obstacles, wheel dynamics, or Gazebo. Avoidance is reactive and relies on
   broadcast positions, so near-touches of ~1–2 units can still occur at high speed.
 - **At default settings handoffs are rare** because the risk gate rarely approves a mission a
   robot later abandons. They appear with the legacy gate (`risk_epsilon=0`), under higher drain,
@@ -699,7 +744,7 @@ a normal approximation, not a guarantee.
   bad endings slightly exceeds ε under demanding drain for that reason.
 - **Rare robot losses remain** in demanding runs (about 2 in 10 runs of 18 robots), from the
   reactive planner circling in a crowd — not from the energy estimate.
-- **Chargers are unlimited** — 20 bays per base, no queue or contention for chargers.
+- **No charger queue** — warehouse: 24 bays for up to 20 robots; open floor: 20 per base.
 - **One queued task per robot**, relays split only into equal straight-line legs, and work
   already done on a scan or restock is not kept when a robot gives it back (loads are).
 - **Energy model is linear** in distance; real batteries are non-linear (load, payload, temperature).

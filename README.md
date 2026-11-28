@@ -4,6 +4,11 @@ An 18-robot warehouse swarm (configurable, 15–20) built as real ROS 2 nodes. R
 identical; tasks are not — **pick**, **transport** (pickup → drop-off, carrying a load costs more),
 **inventory scan** and **restock**, each with its own duration and energy.
 
+The default floor is a **structured warehouse**: receiving, packing and shipping docks along one
+wall, reserve and forward-pick rack blocks with one-way aisles, and two charging stations along the
+back wall. Tasks appear where that work happens, and robots drive along the aisles (racks are
+solid). `LAYOUT=open` gives the original open floor.
+
 Before a robot takes a task the whole mission is costed: travel to the task + its work + the
 loaded carry + the trip back to a charger. A robot is admitted only if the chance it ends that
 mission below a 5 % safety floor is at most 1 % (**risk-bounded gate**), using a drain estimate
@@ -58,6 +63,7 @@ base image exists for both x86-64 and ARM, and Docker picks the right one automa
 
 Change the fleet size with `ROBOTS=20 docker compose up`, and the simulation speed
 with `SIM_SPEED=5` (also switchable live from the dashboard: 1x / 3x / 5x; 3x is the default and plenty).
+`LAYOUT=open docker compose up` runs the original open floor instead of the warehouse.
 
 In the dashboard, click a robot or task on the map (or a table row) to select it. Zoom the map
 with the − / + buttons, a pinch, ⌘/Ctrl + scroll or a double-click (100–400 %), and drag to move
@@ -94,7 +100,8 @@ PYTHONPATH=src/battery_swarm .venv/bin/python -m pytest src/battery_swarm/test
 
 ## How the cost works
 
-- `mission_energy = travel(robot→pickup) + work + 1.35·travel(pickup→drop-off) + travel(end→base)`
+- `mission_energy = travel(robot→pickup) + work + 1.35·travel(pickup→drop-off) + travel(end→charger)`,
+  where every travel is the **route length** (warehouse: along the aisles; open floor: straight)
 - Allocator: robot is eligible only if the chance of finishing the mission (incl. the
   trip back) below the 5% safety floor is at most `risk_epsilon` (1%), given its uncertainty
   about each robot's real drain — so longer missions need more spare battery. Set
