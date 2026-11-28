@@ -66,10 +66,15 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tr.sel{backgroun
 .bb b{position:absolute;top:-2px;bottom:-2px;width:1px;background:var(--mute)}
 .pb{width:56px;height:6px;background:#2a3140;border-radius:3px;display:inline-block;vertical-align:middle;overflow:hidden}.pb i{display:block;height:100%;background:var(--blue)}
 .k-glyph{display:inline-block;width:14px;text-align:center;color:var(--neutral)}
-#detail{display:grid;grid-template-columns:86px minmax(0,1fr);grid-auto-rows:22px;column-gap:14px;row-gap:2px;font-size:13px;align-items:center}
-#detail>span{color:var(--mute)}
-#detail>div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}   /* one line per row, always */
+/* Every row is exactly one 22px line: nothing inside may change its height, and numbers that
+   change sit in fixed-width slots so the text and bars after them never slide sideways. */
+#detail{display:grid;grid-template-columns:86px minmax(0,1fr);grid-auto-rows:22px;column-gap:14px;row-gap:2px;font-size:13px;align-items:stretch;font-variant-numeric:tabular-nums}
+#detail>span{color:var(--mute);line-height:22px}
+#detail>div{height:22px;line-height:22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#detail .st{height:22px;vertical-align:top}
+#detail .w{display:inline-block;text-align:right}
 #detail .none{color:var(--faint)}
+#sel-card .card-h{flex-wrap:nowrap}#d-hint{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .empty{color:var(--mute);font-size:13px}
 .ops{display:flex;gap:8px;align-items:end;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
 .chips{display:flex;gap:6px;flex-wrap:wrap}.chips button{font-size:12px;padding:2px 9px;border-radius:99px}
@@ -120,7 +125,7 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tr.sel{backgroun
  </section>
 
  <div class="stack">
-  <section class="card"><div class="card-h"><h2>Selected robot</h2><span class="sub" id="d-hint">click a robot on the map or a row below</span></div>
+  <section class="card" id="sel-card"><div class="card-h"><h2>Selected robot</h2><span class="sub" id="d-hint">click a robot on the map or a row below</span></div>
    <div id="detail"></div>
    <div class="ops"><div><label for="fb-val">Force battery %</label><input id="fb-val" value="8"></div><button id="fb" disabled>Apply to selected</button>
     <span class="sub" style="font-size:12px">demo: forces a mid-task handoff</span></div>
@@ -422,12 +427,12 @@ function detail(){ const r = S.robots.find(x => x.id === sel); $('fb').disabled 
     const t = S.tasks.find(x => x.id === r.task), q = S.tasks.find(x => x.id === r.next);
     v.Robot = `<b>R${r.id}</b>`;
     v.State = `<span class="st">${stDot(r.state)} ${STATE_LABEL[r.state] || r.state}</span>`;
-    v.Battery = `<b class="${battCls(r.battery)}">${r.battery.toFixed(1)}%</b> ${bullet(r.battery)} <span class="sub">ticks ${LIM.low}% / ${LIM.resume}%</span>`;
-    v.Position = `(${r.x.toFixed(0)}, ${r.y.toFixed(0)}) · Base ${nb ? nb.id + 1 : '–'}, ${near.toFixed(0)} units`;
+    v.Battery = `<b class="w ${battCls(r.battery)}" style="width:6ch">${r.battery.toFixed(1)}%</b> ${bullet(r.battery)} <span class="sub">ticks ${LIM.low}% / ${LIM.resume}%</span>`;
+    v.Position = `(<span class="w" style="width:4ch">${r.x.toFixed(0)}</span>, <span class="w" style="width:3ch">${r.y.toFixed(0)}</span>) · Base ${nb ? nb.id + 1 : '–'}, <span class="w" style="width:4ch">${near.toFixed(0)}</span> units`;
     if (t){
       v.Task = `<span class="k-glyph">${KG[t.kind]}</span> ${KLABEL[t.kind]} T${t.id} · priority ${t.priority}`;
       v.Route = `(${t.x.toFixed(0)}, ${t.y.toFixed(0)})${t.dx != null ? ` → (${t.dx.toFixed(0)}, ${t.dy.toFixed(0)})` : ''}${r.carrying ? ' · <b>carrying load</b>' : ''}`;
-      v.Progress = `<span class="pb"><i style="width:${(r.progress * 100).toFixed(0)}%"></i></span> ${(r.progress * 100).toFixed(0)}% · ~${r.eta.toFixed(0)} s left`;
+      v.Progress = `<span class="pb"><i style="width:${(r.progress * 100).toFixed(0)}%"></i></span> <span class="w" style="width:4ch">${(r.progress * 100).toFixed(0)}%</span> · ~<span class="w" style="width:3ch">${r.eta.toFixed(0)}</span> s left`;
       v.Energy = `needs ${t.est.toFixed(1)}% incl. trip to a charger · work ${t.work_cost}% over ${t.work_time} s`;
     }
     if (r.next > 0) v.Next = `<span class="k-glyph">${q ? KG[q.kind] : ''}</span> ${q ? KLABEL[q.kind] : ''} T${r.next} · starts after T${r.task}`;
