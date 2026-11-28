@@ -37,5 +37,7 @@ class SwarmConfig:
     robot_radius: float = 13.0        # physical footprint; two robots keep >= 2x this apart
     clearance_margin: float = 1.3     # keep this x (2 x radius) from others; absorbs comms latency
     avoid_radius: float = 70.0        # neighbours closer than this steer a robot away
+    warehouse_layout: float = 1.0     # 1: structured warehouse (docks, rack aisles, charging stations,
+                                      # travel along aisles); 0: the original open floor with 3 round pads
     map_width: float = 1000.0
     map_height: float = 600.0

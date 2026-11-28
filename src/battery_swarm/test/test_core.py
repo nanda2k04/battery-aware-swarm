@@ -13,7 +13,13 @@ def spec_of(t):
     """What the allocator sends a robot (mirrors the TaskAssignment message)."""
     return TaskSpec(t.id, t.x, t.y, t.work_cost, t.priority, t.kind, t.dx, t.dy, t.work_time)
 
-CFG = SwarmConfig()
+def OpenCfg(**kw):
+    """The original open-floor layout: every test below was written for it (straight-line
+    distances, three round pads). Warehouse-layout tests are at the end of the file."""
+    return SwarmConfig(**{'warehouse_layout': 0.0, **kw})
+
+
+CFG = OpenCfg()
 BASES = DEFAULT_BASES
 
 
@@ -159,19 +165,20 @@ def test_robot_that_refused_is_not_offered_same_task_again():
 
 # --- headless swarm ------------------------------------------------------
 
-def simulate(n_robots=18, seconds=400, seed=3, dt=0.1, cfg=None):
+def simulate(n_robots=18, seconds=400, seed=3, dt=0.1, cfg=None, on_step=None):
     CFG = cfg or globals()['CFG']
     rng = random.Random(seed)
     robots = {}
+    alloc = Allocator(CFG, BASES)
+    layout = alloc.energy.layout             # open floor: bay i at base i % 3, as before
     for i in range(1, n_robots + 1):
-        bx, by = bay_point(BASES[(i - 1) % len(BASES)], i)
+        bx, by = layout.start_bay(i - 1)
         robots[i] = RobotModel(i, bx, by, CFG, BASES,
                                drain_factor=1 + rng.uniform(0, CFG.drain_variance))
-    alloc = Allocator(CFG, BASES)
     stats = {'released': 0, 'completed': 0, 'dead': 0, 'min_gap': float('inf')}
     for step in range(int(seconds / dt)):
         if step % 5 == 0 and rng.random() < 0.6:
-            alloc.add_task(**random_task(rng))
+            alloc.add_task(**layout.random_task(rng))
         for r in robots.values():
             alloc.update_robot(r.view())
         for a in alloc.plan()[0]:
@@ -184,6 +191,8 @@ def simulate(n_robots=18, seconds=400, seed=3, dt=0.1, cfg=None):
                     alloc.on_completed(r.id, tid); stats['completed'] += 1
                 else:
                     alloc.on_released(r.id, tid, r.battery, at); stats['released'] += 1
+        if on_step:
+            on_step(robots)
         if step % 5 == 0:
             rs = list(robots.values())
             for i in range(len(rs)):
@@ -204,7 +213,7 @@ def test_swarm_of_18_completes_work_without_losing_robots():
 def test_low_battery_handoff_happens_and_task_still_gets_done():
     # Handoff mechanism under the original conditions: legacy fixed-reserve gate (optimistic
     # enough that robots really do give tasks back), no mission noise, no idle top-up.
-    harsh = SwarmConfig(energy_per_unit=0.06, charge_rate=2.0, drain_variance=0.5,
+    harsh = OpenCfg(energy_per_unit=0.06, charge_rate=2.0, drain_variance=0.5,
                         risk_epsilon=0.0, drain_noise=0.0, idle_charge_after=1e9)
     stats, alloc = simulate(seed=1, seconds=300, cfg=harsh)
     handed_off_and_done = [t for t in alloc.tasks.values()
@@ -287,7 +296,7 @@ def test_robot_whose_inner_bay_is_walled_in_docks_at_a_free_bay():
     (bays are 34 apart; passing between two parked robots needs 52). A returning robot
     used to circle the pad until its battery ran out."""
     parked = [bay_point(BASES[1], i) for i in range(4, 16)]          # outer ring occupied
-    r = RobotModel(3, 600.0, 160.0, SwarmConfig(drain_noise=0.0), BASES, drain_factor=1.0)
+    r = RobotModel(3, 600.0, 160.0, OpenCfg(drain_noise=0.0), BASES, drain_factor=1.0)
     r.battery = 25.0
     r._start_return()
     for _ in range(600):
@@ -302,7 +311,7 @@ def test_robot_whose_inner_bay_is_walled_in_docks_at_a_free_bay():
 
 def test_chance_margin_grows_with_the_mission():
     em = EnergyModel(CFG, BASES)                 # risk_epsilon = 0.01 by default
-    legacy = EnergyModel(SwarmConfig(risk_epsilon=0.0), BASES)
+    legacy = EnergyModel(OpenCfg(risk_epsilon=0.0), BASES)
     # short mission: fixed 20 % reserve refuses a 26 % robot, the risk rule accepts it
     assert not legacy.affordable(26.0, 10.0)
     assert em.affordable(26.0, 10.0)
@@ -312,13 +321,13 @@ def test_chance_margin_grows_with_the_mission():
 
 
 def test_smaller_risk_means_bigger_margin():
-    needs = [EnergyModel(SwarmConfig(risk_epsilon=e), BASES).planned_need(20.0)
+    needs = [EnergyModel(OpenCfg(risk_epsilon=e), BASES).planned_need(20.0)
              for e in (0.2, 0.05, 0.01, 0.001)]
     assert needs == sorted(needs) and needs[0] > 20.0
 
 
 def test_zero_risk_epsilon_is_the_legacy_fixed_reserve():
-    em = EnergyModel(SwarmConfig(risk_epsilon=0.0), BASES)
+    em = EnergyModel(OpenCfg(risk_epsilon=0.0), BASES)
     assert not em.chance_constrained
     assert em.affordable(40.0, 20.0) and not em.affordable(39.9, 20.0)
 
@@ -340,18 +349,18 @@ def test_idle_robot_away_from_base_tops_up_when_nobody_uses_it():
 
 
 def test_mission_noise_changes_real_drain_but_not_the_plan():
-    r = RobotModel(1, 100, 300, SwarmConfig(drain_noise=0.2), BASES, rng=random.Random(5))
+    r = RobotModel(1, 100, 300, OpenCfg(drain_noise=0.2), BASES, rng=random.Random(5))
     assert r.assign(TaskSpec(1, 200, 300, 4.0)) == []
     assert r.mission_drain != 1.0
-    quiet = RobotModel(1, 100, 300, SwarmConfig(drain_noise=0.0), BASES)
+    quiet = RobotModel(1, 100, 300, OpenCfg(drain_noise=0.0), BASES)
     quiet.assign(TaskSpec(1, 200, 300, 4.0))
     assert quiet.mission_drain == 1.0
 
 
 def test_risk_rule_cuts_handoffs_without_losing_throughput_under_harsh_drain():
     harsh = dict(energy_per_unit=0.06, charge_rate=2.0, drain_variance=0.5)
-    fixed = [simulate(seed=s, seconds=300, cfg=SwarmConfig(**harsh, risk_epsilon=0.0)) for s in (1, 2)]
-    risky = [simulate(seed=s, seconds=300, cfg=SwarmConfig(**harsh)) for s in (1, 2)]
+    fixed = [simulate(seed=s, seconds=300, cfg=OpenCfg(**harsh, risk_epsilon=0.0)) for s in (1, 2)]
+    risky = [simulate(seed=s, seconds=300, cfg=OpenCfg(**harsh)) for s in (1, 2)]
     ho = lambda runs: sum(a.handoff_count for _, a in runs)
     done = lambda runs: sum(st['completed'] for st, _ in runs)
     assert ho(risky) < ho(fixed) / 3
@@ -365,14 +374,14 @@ def _transport(tid=1, pickup=(300.0, 300.0), drop=(600.0, 300.0), work=4.0):
 
 
 def test_transport_mission_energy_includes_loaded_leg_and_return_from_dropoff():
-    em = EnergyModel(SwarmConfig(loaded_drain=1.3), BASES)
+    em = EnergyModel(OpenCfg(loaded_drain=1.3), BASES)
     need = em.mission_energy(100, 300, 300, 300, 4.0, drop=(600, 300))
     # 200 to pickup + 4 work + 300 loaded (x1.3) + 100 from drop-off to base (500,300)
     assert abs(need - (200 * 0.03 + 4.0 + 300 * 0.03 * 1.3 + 100 * 0.03)) < 1e-9
 
 
 def test_transport_goes_load_carry_unload_and_ends_at_dropoff():
-    r = RobotModel(1, 100, 300, SwarmConfig(drain_noise=0.0), BASES)
+    r = RobotModel(1, 100, 300, OpenCfg(drain_noise=0.0), BASES)
     assert r.assign(_transport()) == []
     seen, ev = [], []
     for _ in range(600):
@@ -387,7 +396,7 @@ def test_transport_goes_load_carry_unload_and_ends_at_dropoff():
 
 
 def test_carrying_a_load_drains_more_than_driving_empty():
-    cfg = SwarmConfig(drain_noise=0.0, loaded_drain=1.5)
+    cfg = OpenCfg(drain_noise=0.0, loaded_drain=1.5)
     empty, loaded = RobotModel(1, 100, 100, cfg, BASES), RobotModel(2, 100, 100, cfg, BASES)
     empty.task = TaskSpec(1, 500, 100, 1.0); empty.state = EXECUTING
     loaded.task = _transport(2, (100, 100), (500, 100)); loaded.state = CARRYING
@@ -398,7 +407,7 @@ def test_carrying_a_load_drains_more_than_driving_empty():
 
 
 def test_abort_while_carrying_sets_the_load_down_and_next_robot_carries_on():
-    cfg = SwarmConfig(drain_noise=0.0)
+    cfg = OpenCfg(drain_noise=0.0)
     r1 = RobotModel(1, 300, 300, cfg, BASES)
     r1.task = _transport(5); r1.state = CARRYING
     for _ in range(30):
@@ -428,7 +437,7 @@ def test_abort_while_carrying_sets_the_load_down_and_next_robot_carries_on():
 def test_task_kinds_tie_robots_up_for_different_times():
     etas = {}
     for k in (PICK, SCAN, RESTOCK):
-        r = RobotModel(1, 100, 300, SwarmConfig(drain_noise=0.0), BASES)
+        r = RobotModel(1, 100, 300, OpenCfg(drain_noise=0.0), BASES)
         r.assign(TaskSpec(1, 300, 300, 2.0, 1, k, work_time=KINDS[k].work_time))
         etas[k] = r.eta()
     assert etas[PICK] < etas[SCAN] < etas[RESTOCK]
@@ -436,7 +445,7 @@ def test_task_kinds_tie_robots_up_for_different_times():
 
 
 def test_eta_counts_down_and_progress_reaches_one():
-    r = RobotModel(1, 100, 300, SwarmConfig(drain_noise=0.0), BASES)
+    r = RobotModel(1, 100, 300, OpenCfg(drain_noise=0.0), BASES)
     r.assign(_transport())
     first = r.view()
     assert first.progress == 0.0 and first.eta > 0 and first.task_kind == TRANSPORT
@@ -489,7 +498,7 @@ def _busy_robot(cfg, rid=1):
 
 
 def test_nearly_free_robot_next_door_beats_a_far_idle_robot():
-    cfg = SwarmConfig(drain_noise=0.0)
+    cfg = OpenCfg(drain_noise=0.0)
     near = _busy_robot(cfg, 1)
     far = RobotModel(2, *bay_point(BASES[0], 2), cfg, BASES)        # idle at base 1, ~520 away
     a = Allocator(cfg, BASES)
@@ -511,7 +520,7 @@ def test_nearly_free_robot_next_door_beats_a_far_idle_robot():
 
 
 def test_queue_ahead_off_only_uses_idle_robots():
-    cfg = SwarmConfig(drain_noise=0.0, queue_ahead=0.0)
+    cfg = OpenCfg(drain_noise=0.0, queue_ahead=0.0)
     near = _busy_robot(cfg, 1)
     far = RobotModel(2, *bay_point(BASES[0], 2), cfg, BASES)
     a = Allocator(cfg, BASES)
@@ -523,7 +532,7 @@ def test_queue_ahead_off_only_uses_idle_robots():
 
 
 def test_queued_task_needs_battery_for_both_missions():
-    cfg = SwarmConfig(drain_noise=0.0)
+    cfg = OpenCfg(drain_noise=0.0)
     r = _busy_robot(cfg, 1)
     r.set_battery(22.0)                       # enough to finish the current pick, not two more trips
     far_task = TaskSpec(7, 950, 560, 3.0, 2, PICK, work_time=3.0)
@@ -532,7 +541,7 @@ def test_queued_task_needs_battery_for_both_missions():
 
 
 def test_aborting_current_task_also_releases_the_queued_one():
-    cfg = SwarmConfig(drain_noise=0.0)
+    cfg = OpenCfg(drain_noise=0.0)
     r = _busy_robot(cfg, 1)
     assert r.assign(TaskSpec(8, 650, 150, 2.0, 2, PICK, work_time=3.0)) == []
     r.set_battery(5.5)
@@ -547,7 +556,7 @@ DEMANDING = dict(energy_per_unit=0.06, charge_rate=2.0, drain_variance=0.5)
 
 
 def test_overlong_transport_is_split_into_serviceable_relay_legs():
-    cfg = SwarmConfig(**DEMANDING)
+    cfg = OpenCfg(**DEMANDING)
     a = Allocator(cfg, BASES)
     t = a.add_task(300, 120, 3, 3.0, kind=TRANSPORT, drop=(900, 480))
     assert not a.energy.is_serviceable(300, 120, 3.0, (900, 480))    # too long for one robot
@@ -564,7 +573,7 @@ def test_overlong_transport_is_split_into_serviceable_relay_legs():
 
 
 def test_relay_legs_unblock_in_order_and_the_job_counts_once():
-    a = Allocator(SwarmConfig(**DEMANDING), BASES)
+    a = Allocator(OpenCfg(**DEMANDING), BASES)
     t = a.add_task(300, 120, 3, 3.0, kind=TRANSPORT, drop=(900, 480))
     a.plan()
     legs = sorted((x for x in a.tasks.values() if x.root == t.id), key=lambda x: x.leg)
@@ -576,14 +585,14 @@ def test_relay_legs_unblock_in_order_and_the_job_counts_once():
 
 
 def test_relay_point_on_a_base_centre_is_pushed_off_the_pad():
-    a = Allocator(SwarmConfig(**DEMANDING), BASES)
+    a = Allocator(OpenCfg(**DEMANDING), BASES)
     t = a.add_task(100, 120, 3, 3.0, kind=TRANSPORT, drop=(900, 480))   # midpoint = base 2 centre
     for p in a._relay_points(t):
         assert all(math.dist(p, b) >= 130 - 1e-6 for b in BASES)
 
 
 def test_relay_split_off_leaves_overlong_transport_infeasible():
-    a = Allocator(SwarmConfig(**DEMANDING, relay_split=0.0), BASES)
+    a = Allocator(OpenCfg(**DEMANDING, relay_split=0.0), BASES)
     t = a.add_task(300, 120, 3, 3.0, kind=TRANSPORT, drop=(900, 480))
     _, events = a.plan()
     assert t.status == INFEASIBLE and events[0][0] == 'infeasible'
@@ -594,7 +603,7 @@ def test_relay_split_off_leaves_overlong_transport_infeasible():
 def _learning_run(drain, missions=8, seed=0):
     """Run one robot with a known real drain through several missions, letting the
     allocator watch its broadcasts and completions. Returns the allocator."""
-    cfg = SwarmConfig(drain_noise=0.0)
+    cfg = OpenCfg(drain_noise=0.0)
     r = RobotModel(1, *bay_point(BASES[1], 1), cfg, BASES, drain_factor=drain)
     a = Allocator(cfg, BASES)
     rng = random.Random(seed)
@@ -631,5 +640,100 @@ def test_learned_drain_changes_the_gate_per_robot():
 
 
 def test_learning_off_uses_the_fleet_prior():
-    a = Allocator(SwarmConfig(learn_drain=0.0), BASES)
+    a = Allocator(OpenCfg(learn_drain=0.0), BASES)
     assert a.drain_estimate(3) == (None, None)
+
+
+# --- structured warehouse layout ------------------------------------------
+
+from battery_swarm.core import layout as WL
+
+WH = SwarmConfig(warehouse_layout=1.0)
+
+
+def _samples(poly, step=2.0):
+    for p, q in zip(poly, poly[1:]):
+        n = max(1, int(math.hypot(q[0] - p[0], q[1] - p[1]) / step))
+        for i in range(n + 1):
+            yield p[0] + (q[0] - p[0]) * i / n, p[1] + (q[1] - p[1]) * i / n
+
+
+def _random_spot(rng, w):
+    return w.snap(rng.uniform(0, 1000), rng.uniform(0, 600))
+
+
+def test_warehouse_routes_stay_out_of_racks_and_follow_one_way_aisles():
+    w, rng = WL.Warehouse(), random.Random(7)
+    for _ in range(400):
+        a, b = _random_spot(rng, w), _random_spot(rng, w)
+        poly = [a] + w.route(a, b)
+        assert poly[-1] == b
+        assert abs(w.dist(a, b) - sum(math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(poly, poly[1:]))) < 1.5
+        for x, y in _samples(poly):
+            assert w.penetration(x, y, 12.0) == 0.0, (a, b, (x, y))     # a robot body fits everywhere
+        for p, q in zip(poly, poly[1:]):                                   # inside a rack block ...
+            for y0, y1 in (WL.BLOCK_A, WL.BLOCK_B):
+                if y0 < p[1] < y1 and y0 < q[1] < y1 and abs(q[1] - p[1]) > 1:
+                    d = WL.AISLE_DIR[w._aisle(p[0])]                       # ... only in the aisle's direction
+                    assert (q[1] - p[1]) * d > 0, (a, b, p, q)
+
+
+def test_warehouse_route_around_a_rack_uses_the_one_way_loop():
+    w = WL.Warehouse()
+    a, b = (82.0, 200.0), (148.0, 200.0)       # either side of rack row 1: aisle 1 runs south, aisle 2 north
+    pts = w.route(a, b)
+    assert pts[0][1] > a[1]                     # leaves going south, not north
+    assert w.dist(a, b) > 200                   # out the south end, across, up the next aisle
+    r = RobotModel(1, *a, WH, BASES, drain_factor=1.0)
+    r.assign(TaskSpec(1, b[0], b[1], 1.0))
+    done = False
+    for _ in range(400):
+        done = done or any(k == 'completed' for k, *_ in r.step(0.1))
+        assert w.penetration(r.x, r.y, WH.robot_radius) < 1e-6
+    assert done
+
+
+def test_hand_placed_points_are_moved_out_of_racks():
+    w = WL.Warehouse()
+    assert w.snap(115.0, 200.0) == (82.0, 200.0)        # rack 1 centre -> its left face
+    assert w.snap(126.0, 200.0) == (148.0, 200.0)       # nearer the right face
+    assert w.snap(500.0, 550.0) == (500.0, 550.0)       # docks are open floor
+    a = Allocator(WH, BASES)
+    t = a.add_task(115.0, 200.0, 1, 2.0)
+    assert w.penetration(t.x, t.y, WH.robot_radius) == 0.0
+
+
+def test_warehouse_tasks_appear_where_that_work_happens():
+    w, rng = WL.Warehouse(), random.Random(3)
+    blk = lambda y: 'A' if WL.BLOCK_A[0] <= y <= WL.BLOCK_A[1] else 'B' if WL.BLOCK_B[0] <= y <= WL.BLOCK_B[1] else None
+    zone = lambda p: next((z for z, r in WL.ZONE_RECT.items()
+                           if z in ('receiving', 'packing', 'shipping') and r[0] <= p[0] <= r[2] and r[1] <= p[1] <= r[3]), None)
+    seen = set()
+    for _ in range(500):
+        kw = w.random_task(rng)
+        p = (kw['x'], kw['y'])
+        assert w.penetration(*p, WH.robot_radius) == 0.0
+        if kw['kind'] in (PICK, RESTOCK):
+            assert blk(p[1]) == 'B' and kw['drop'] is None
+        elif kw['kind'] == SCAN:
+            assert blk(p[1]) in ('A', 'B')
+        else:
+            route = (zone(p) or 'shelf' + blk(p[1]), zone(kw['drop']) or 'shelf' + blk(kw['drop'][1]))
+            assert route in {('receiving', 'shelfA'), ('receiving', 'shelfB'), ('shelfB', 'packing'),
+                             ('packing', 'shipping')}, route
+            seen.add(route)
+    assert len(seen) == 4
+
+
+def test_warehouse_swarm_works_without_deaths_or_touching_racks():
+    w = WL.Warehouse()
+    worst = [0.0]
+
+    def check(robots):
+        for r in robots.values():
+            worst[0] = max(worst[0], w.penetration(r.x, r.y, WH.robot_radius))
+    stats, alloc = simulate(seconds=300, seed=1, cfg=WH, on_step=check)
+    assert stats['dead'] == 0
+    assert stats['completed'] > 150
+    assert worst[0] < 1e-6
+    assert all(b[1] < 60 for b in w.bays)              # chargers are only along the back wall

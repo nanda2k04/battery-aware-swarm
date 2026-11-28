@@ -107,6 +107,10 @@ class Allocator:
             drop = None
         elif drop is None:
             raise ValueError('a transport task needs a drop-off point')
+        snap = self.energy.layout.snap              # warehouse: never inside a rack
+        x, y = snap(x, y)
+        if drop is not None:
+            drop = snap(*drop)
         self._next_id += 1
         t = TaskRecord(self._next_id, x, y, priority, work_cost, kind=k.name,
                        dx=drop[0] if drop else None, dy=drop[1] if drop else None,
@@ -160,7 +164,7 @@ class Allocator:
             return
         _, b0, x0, y0 = start
         e = self.energy
-        nominal = (e.travel(distance(x0, y0, t.x, t.y)) + t.work_cost
+        nominal = (e.travel(e.dist(x0, y0, t.x, t.y)) + t.work_cost
                    + e.carry_energy(t.x, t.y, t.drop))
         used = b0 - r.battery
         if nominal < 2.0 or used <= 0:           # too small to learn from (or it charged)
@@ -178,12 +182,13 @@ class Allocator:
         if self.cfg.relay_split <= 0 or task.drop is None:
             return None
         (x0, y0), (x1, y1) = (task.x, task.y), task.drop
+        layout = self.energy.layout
         for n in range(2, 5):
             pts = [(x0, y0)]
             for i in range(1, n):
-                f = i / n
-                px_, py_ = x0 + (x1 - x0) * f, y0 + (y1 - y0) * f
-                for bx, by in self.energy.bases:   # keep relay points out of the pads
+                f = i / n                          # equal shares of the route (open floor: a straight line)
+                px_, py_ = layout.point_along((x0, y0), (x1, y1), f)
+                for bx, by in (self.energy.bases if layout.name == 'open' else ()):   # keep out of the pads
                     d = distance(px_, py_, bx, by)
                     if d < PAD_CLEAR:
                         if d < 1e-6:                  # right on the base: step aside, across the route
@@ -272,7 +277,7 @@ class Allocator:
         mu, sd = self.drain_estimate(r.id)
         if not self.energy.affordable(r.battery, ahead + need, mu, sd):
             return None                          # too risky / expensive for this robot's battery
-        cost = (lead + distance(sx, sy, task.x, task.y)
+        cost = (lead + self.energy.dist(sx, sy, task.x, task.y)
                 + need * self.cfg.energy_weight + r.workload * self.cfg.workload_weight)
         return cost, need
 

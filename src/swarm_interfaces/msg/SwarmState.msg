@@ -10,3 +10,4 @@ float64 avg_battery
 bool auto_gen
 float64 sim_speed
 int32 relay_count      # transports split into relay legs
+string layout          # floor layout: 'warehouse' or 'open'

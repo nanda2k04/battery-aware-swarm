@@ -3,25 +3,7 @@ from statistics import NormalDist
 from typing import Optional, Sequence, Tuple
 
 from .config import SwarmConfig
-
-Point = Tuple[float, float]
-
-GOLDEN_ANGLE = 2.399963229728653
-BAYS_PER_BASE = 20      # chargers around each base (any robot may use any free one)
-BAY_SPACING = 24.0
-
-
-def bay_point(base: Point, robot_id: int) -> Point:
-    """Each robot has its own parking/charging bay around a base (a sunflower
-    spiral), so robots never need to occupy the same spot to charge."""
-    n = max(1, robot_id)
-    r = BAY_SPACING * math.sqrt(n - 0.5)
-    a = n * GOLDEN_ANGLE
-    return base[0] + r * math.cos(a), base[1] + r * math.sin(a)
-
-
-def distance(ax: float, ay: float, bx: float, by: float) -> float:
-    return math.hypot(ax - bx, ay - by)
+from .layout import BAYS_PER_BASE, Point, bay_point, distance, make_layout  # noqa: F401 (re-exported)
 
 
 class EnergyModel:
@@ -29,7 +11,10 @@ class EnergyModel:
 
     def __init__(self, cfg: SwarmConfig, bases: Sequence[Point]):
         self.cfg = cfg
-        self.bases = list(bases)
+        # Where things are and how far apart they are by route (straight lines on the
+        # open floor, along the aisles in the warehouse). Every travel cost uses dist().
+        self.layout = make_layout(cfg, bases)
+        self.bases = list(self.layout.bases)
         # What the allocator believes about a robot's real drain multiplier:
         # fleet spread (uniform 1..1+variance) times a per-mission factor ~ N(1, noise).
         v, n = cfg.drain_variance, cfg.drain_noise
@@ -65,12 +50,15 @@ class EnergyModel:
     def travel(self, dist: float) -> float:
         return dist * self.cfg.energy_per_unit
 
+    def dist(self, ax: float, ay: float, bx: float, by: float) -> float:
+        """Route length from a to b in this layout."""
+        return self.layout.dist((ax, ay), (bx, by))
+
     def nearest_base(self, x: float, y: float,
                      robot_id: Optional[int] = None) -> Tuple[Point, float]:
-        """Nearest base. With a robot_id the returned point is that robot's own bay."""
-        base = min(self.bases, key=lambda b: distance(x, y, b[0], b[1]))
-        point = bay_point(base, robot_id) if robot_id is not None else base
-        return point, distance(x, y, point[0], point[1])
+        """Nearest charger and the route length to it (open floor: the nearest base, or
+        with a robot_id that robot's own bay there; warehouse: the nearest charging bay)."""
+        return self.layout.nearest_bay(x, y, robot_id)
 
     def return_energy(self, x: float, y: float, robot_id: Optional[int] = None) -> float:
         return self.travel(self.nearest_base(x, y, robot_id)[1])
@@ -79,7 +67,7 @@ class EnergyModel:
         """Travel from pickup to drop-off while loaded (0 for single-point tasks)."""
         if drop is None:
             return 0.0
-        return self.travel(distance(task_x, task_y, drop[0], drop[1])) * self.cfg.loaded_drain
+        return self.travel(self.dist(task_x, task_y, drop[0], drop[1])) * self.cfg.loaded_drain
 
     def mission_energy(self, from_x: float, from_y: float,
                        task_x: float, task_y: float, work_cost: float,
@@ -87,7 +75,7 @@ class EnergyModel:
         """Energy to go to the task, do its work, carry the load to `drop` (transport
         tasks only, at the loaded rate), and then reach the nearest base."""
         end = drop if drop is not None else (task_x, task_y)
-        to_task = self.travel(distance(from_x, from_y, task_x, task_y))
+        to_task = self.travel(self.dist(from_x, from_y, task_x, task_y))
         return (to_task + work_cost + self.carry_energy(task_x, task_y, drop)
                 + self.return_energy(end[0], end[1], robot_id))
 

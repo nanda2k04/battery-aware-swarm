@@ -15,7 +15,7 @@ import random
 from typing import List, Optional, Sequence, Tuple
 
 from .config import SwarmConfig
-from .energy import BAYS_PER_BASE, EnergyModel, Point, bay_point, distance
+from .energy import EnergyModel, Point, distance
 
 IDLE = 'IDLE'
 EXECUTING = 'EXECUTING'
@@ -154,11 +154,12 @@ class RobotModel:
             return 0.0
         v = self.cfg.speed
         stage = self._stage_time()
-        carry = distance(t.x, t.y, *t.drop) / v if t.drop else 0.0
+        dist = self.energy.dist
+        carry = dist(t.x, t.y, *t.drop) / v if t.drop else 0.0
         if self.state == EXECUTING:
-            return distance(self.x, self.y, t.x, t.y) / v + self._work_time() + carry
+            return dist(self.x, self.y, t.x, t.y) / v + self._work_time() + carry
         if self.state == CARRYING:
-            return distance(self.x, self.y, *t.drop) / v + stage
+            return dist(self.x, self.y, *t.drop) / v + stage
         if self.state == WORKING and self.phase == 'load':
             return self.work_left + carry + stage
         return self.work_left
@@ -217,12 +218,12 @@ class RobotModel:
                 self._release('low_battery', events)
                 self._start_return()
             elif self.state == EXECUTING:
-                if self._move(t.x, t.y, dt, neighbors):
+                if self._goto(t.x, t.y, dt, neighbors):
                     self.state = WORKING
                     self.phase = 'load' if t.drop else 'work'
                     self.work_left = self._stage_time()
             elif self.state == CARRYING:
-                if self._move(t.dx, t.dy, dt, neighbors):
+                if self._goto(t.dx, t.dy, dt, neighbors):
                     self.state = WORKING
                     self.phase = 'unload'
                     self.work_left = self._stage_time()
@@ -241,7 +242,7 @@ class RobotModel:
             if self._retarget <= 0:
                 self._base_target = self._free_bay(neighbors)
                 self._retarget = 1.0
-            if self._move(self._base_target[0], self._base_target[1], dt, neighbors):
+            if self._goto(self._base_target[0], self._base_target[1], dt, neighbors):
                 self.state = CHARGING
                 self.bay = self._base_target
 
@@ -280,17 +281,16 @@ class RobotModel:
         self.state = RETURNING
 
     def _free_bay(self, neighbors: Sequence[Point]) -> Point:
-        """Any free bay will do, like a real fleet's chargers: the free bay at the
-        nearest base that is closest to us. A bay is taken if a robot sits on it;
-        bays we recently failed to get into are skipped. Inner bays walled in by
-        robots charging around them are thereby avoided."""
-        base = min(self.energy.bases, key=lambda b: distance(self.x, self.y, b[0], b[1]))
+        """Any free bay will do, like a real fleet's chargers: the free bay closest to
+        us by route (open floor: at the nearest base; warehouse: at either charging
+        station). A bay is taken if a robot sits on it; bays we recently failed to get
+        into are skipped. Inner bays walled in by robots charging around them are
+        thereby avoided."""
         best, best_d = None, float('inf')
-        for i in range(1, BAYS_PER_BASE + 1):
-            p = bay_point(base, i)
+        for p in self.energy.layout.bay_candidates(self.x, self.y):
             if p in self._blocked or any(distance(ox, oy, *p) < 12.0 for ox, oy in neighbors):
                 continue
-            d = distance(self.x, self.y, *p)
+            d = self.energy.dist(self.x, self.y, *p)
             if d < best_d:
                 best, best_d = p, d
         return best or self.energy.nearest_base(self.x, self.y, self.id)[0]
@@ -330,16 +330,38 @@ class RobotModel:
         load = self.cfg.loaded_drain if self.state == CARRYING else 1.0
         self.battery = max(0.0, self.battery - nominal * self.drain_factor * self.mission_drain * load)
 
-    def _move(self, tx: float, ty: float, dt: float, neighbors: Sequence[Point]) -> bool:
-        """Local planner: of 25 candidate headings, take the one that makes the best
-        progress toward (tx, ty) without moving closer than the clearance to anyone.
-        Sidestepping (and so circumnavigating a parked robot) falls out of this."""
-        d = distance(self.x, self.y, tx, ty)
+    def _goto(self, tx: float, ty: float, dt: float, neighbors: Sequence[Point]) -> bool:
+        """Drive to (tx, ty) along the layout's route: straight on the open floor, via
+        the aisle ends in the warehouse. The route is recomputed from where we are every
+        step, so being pushed aside by another robot never leaves us on a stale path."""
         if self._arrived(tx, ty, neighbors):
             return True
+        wps = self.energy.layout.route((self.x, self.y), (tx, ty))
+        skip = max(2.5, 0.5 * self.cfg.speed * dt)     # round corners instead of stopping on them
+        # Drop waypoints we are on, or already past (no farther from the next one than they
+        # are): recomputing the route must never send us back to an approach point.
+        while len(wps) > 1 and (distance(self.x, self.y, *wps[0]) <= skip
+                                or distance(self.x, self.y, *wps[1]) <= distance(*wps[0], *wps[1])):
+            wps = wps[1:]
+        self._drive(wps[0][0], wps[0][1], dt, neighbors, (tx, ty))
+        return self._arrived(tx, ty, neighbors)
+
+    def _move(self, tx: float, ty: float, dt: float, neighbors: Sequence[Point]) -> bool:
+        """Straight to (tx, ty); True once there."""
+        if self._arrived(tx, ty, neighbors):
+            return True
+        self._drive(tx, ty, dt, neighbors, (tx, ty))
+        return self._arrived(tx, ty, neighbors)
+
+    def _drive(self, tx: float, ty: float, dt: float, neighbors: Sequence[Point], dest: Point) -> None:
+        """Local planner: of 25 candidate headings, take the one that makes the best
+        progress toward (tx, ty) without moving closer than the clearance to anyone.
+        Sidestepping (and so circumnavigating a parked robot) falls out of this.
+        `dest` is the final destination: a robot parked on it may be approached closer."""
+        d = distance(self.x, self.y, tx, ty)
         if self._hold > 0:                      # waiting out a jam: no motion, no energy
             self._hold -= dt
-            return False
+            return
 
         ms, ar = self.min_separation, self.cfg.avoid_radius
         soft = ms * self.cfg.clearance_margin   # comfort margin around other robots
@@ -354,15 +376,20 @@ class RobotModel:
             nd0 = math.hypot(self.x - ox, self.y - oy)
             if nd0 >= ar + step:
                 continue
-            owner = distance(ox, oy, tx, ty) <= self.arrive_tol   # parked on our goal
+            owner = distance(ox, oy, *dest) <= self.arrive_tol   # parked on our goal
             near.append((ox, oy, nd0, owner))
 
+        solid = self.energy.layout.penetration          # racks: never move deeper into one
+        rad = self.cfg.robot_radius
+        inside = solid(self.x, self.y, rad)
         best = None
         for off in range(0, 181, 15):
             for sign in ((1,) if off in (0, 180) else (-1, 1)):
                 deg = off * sign
                 ang = goal + math.radians(deg)
                 nx_, ny_ = self.x + math.cos(ang) * step, self.y + math.sin(ang) * step
+                if solid(nx_, ny_, rad) > inside + 1e-9:
+                    continue
                 ok, pen = True, 0.0
                 for ox, oy, nd0, owner in near:
                     nd = math.hypot(nx_ - ox, ny_ - oy)
@@ -382,7 +409,7 @@ class RobotModel:
 
         if best is None:                        # boxed in: wait for a gap
             self._last_heading = None
-            return False
+            return
         _, nx_, ny_ = best
         self._last_heading = math.atan2(ny_ - self.y, nx_ - self.x)
 
@@ -397,12 +424,11 @@ class RobotModel:
                 self._trail.clear()
                 self._hold = STALL_HOLD
                 self._last_heading = None
-                return False
+                return
         moved = distance(self.x, self.y, nx_, ny_)
         self.vx, self.vy = (nx_ - self.x) / dt, (ny_ - self.y) / dt
         self.x, self.y = nx_, ny_
         self._spend(self.energy.travel(moved))
-        return self._arrived(tx, ty, neighbors)
 
     def _work(self, dt: float, events: List[RobotEvent]) -> None:
         slice_ = min(dt, self.work_left)
@@ -434,7 +460,7 @@ class RobotModel:
         if self.state == EXECUTING:
             remaining = e.mission_energy(self.x, self.y, t.x, t.y, t.work_cost, self.id, t.drop)
         elif self.state == CARRYING:
-            remaining = (e.travel(distance(self.x, self.y, *end)) * self.cfg.loaded_drain
+            remaining = (e.travel(e.dist(self.x, self.y, *end)) * self.cfg.loaded_drain
                          + stage_e + e.return_energy(*end, self.id))
         else:
             left = stage_e * self.work_left / self._stage_time()

@@ -13,7 +13,7 @@ from std_srvs.srv import SetBool
 
 from .core.allocator import Allocator, COMPLETED
 from .core.robot_model import RobotView
-from .core.tasks import kind_of, random_task
+from .core.tasks import kind_of
 from .ros_params import load_config
 
 TICK = 0.2
@@ -52,7 +52,7 @@ class AllocatorNode(Node):
 
         self.create_timer(TICK, self._tick)
         self.create_timer(STATE_PERIOD, self._publish_state)
-        self.get_logger().info(f'allocator online, {len(bases)} bases, auto_gen={self.auto_gen}')
+        self.get_logger().info(f'allocator online, {self.alloc.energy.layout.name} layout, auto_gen={self.auto_gen}')
 
     # -- events -----------------------------------------------------------
 
@@ -109,7 +109,7 @@ class AllocatorNode(Node):
 
     def _tick(self):
         if self.auto_gen and random.random() < self.auto_rate * TICK * self.time_scale:
-            self.alloc.add_task(**random_task(self.rng, self.cfg.map_width, self.cfg.map_height, self.bases))
+            self.alloc.add_task(**self.alloc.energy.layout.random_task(self.rng))   # placed by zone
 
         assignments, events = self.alloc.plan()
         for a in assignments:
@@ -144,7 +144,8 @@ class AllocatorNode(Node):
                           handoffs=t.handoffs, relocated=t.relocated, root=t.root,
                           leg=t.leg, legs=t.legs)
                      for t in tasks]
-        msg.bases = [Base(id=i, x=b[0], y=b[1]) for i, b in enumerate(self.bases)]
+        msg.bases = [Base(id=i, x=b[0], y=b[1]) for i, b in enumerate(self.alloc.energy.bases)]
+        msg.layout = self.alloc.energy.layout.name
         msg.fleet_size = len(robots)
         msg.active_tasks = len(tasks)
         msg.completed_count = self.alloc.jobs_completed   # a relayed transport counts once
