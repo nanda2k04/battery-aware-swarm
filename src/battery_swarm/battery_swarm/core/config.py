@@ -4,7 +4,13 @@ All energy values are battery percent; distances are map units.
 """
 from dataclasses import dataclass
 
-DEFAULT_BASES = ((100.0, 300.0), (500.0, 300.0), (900.0, 300.0))
+DEFAULT_BASES = ((100.0, 300.0), (500.0, 300.0), (900.0, 300.0))   # open floor only
+SIM_SPEED_MIN, SIM_SPEED_MAX = 0.1, 20.0                            # allowed /sim_speed multipliers
+
+
+def clamp_speed(speed: float) -> float:
+    """A simulation-speed multiplier within the allowed range."""
+    return max(SIM_SPEED_MIN, min(SIM_SPEED_MAX, float(speed)))
 
 
 @dataclass

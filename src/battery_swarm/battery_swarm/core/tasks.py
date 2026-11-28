@@ -4,14 +4,12 @@ Robots are type-agnostic (any robot can do any task, like the identical drive
 units of a goods-to-person warehouse). What differs is the *task*: how long it
 ties a robot up, how much battery the work itself uses, and whether it moves a
 load from a pickup point to a drop-off point (travel while loaded drains more,
-see `SwarmConfig.loaded_drain`).
+see `SwarmConfig.loaded_drain`). Where tasks appear is up to the floor layout
+(`layout.py`).
 """
 from dataclasses import dataclass
-import math
 import random
-from typing import Dict, Optional, Sequence, Tuple
-
-from .config import DEFAULT_BASES
+from typing import Dict, Optional, Tuple
 
 PICK = 'pick'
 TRANSPORT = 'transport'
@@ -36,37 +34,21 @@ KINDS: Dict[str, TaskKind] = {k.name: k for k in (
     TaskKind(RESTOCK, 'Restock', 15.0, (6.0, 10.0), 0.10),
 )}
 
-MIN_TRANSPORT = 150.0   # a drop-off is at least this far from its pickup
-EDGE = 30.0             # keep generated points this far from the map edge
-PAD_CLEAR = 130.0       # ...and outside the charging pads (bays reach ~100 from a base)
+MIN_TRANSPORT = 150.0   # a generated drop-off is at least this far from its pickup
 
 
 def kind_of(name: Optional[str]) -> TaskKind:
     return KINDS.get(name or PICK, KINDS[PICK])
 
 
-def _point(rng: random.Random, width: float, height: float,
-           bases: Sequence[Tuple[float, float]]) -> Tuple[float, float]:
-    """A storage-area point: inside the map margin and outside every charging pad,
-    so work never happens among parked, charging robots."""
-    while True:
-        x, y = rng.uniform(EDGE, width - EDGE), rng.uniform(EDGE, height - EDGE)
-        if all(math.hypot(x - bx, y - by) >= PAD_CLEAR for bx, by in bases):
-            return x, y
-
-
-def random_task(rng: random.Random, width: float = 1000.0, height: float = 600.0,
-                bases: Sequence[Tuple[float, float]] = DEFAULT_BASES) -> dict:
-    """One random task, drawn from the kind mix: keyword arguments for Allocator.add_task."""
+def draw_kind(rng: random.Random) -> TaskKind:
+    """A task kind drawn from the generation mix (`TaskKind.weight`)."""
     names = list(KINDS)
-    kind = KINDS[rng.choices(names, weights=[KINDS[n].weight for n in names])[0]]
-    x, y = _point(rng, width, height, bases)
-    drop = None
-    if kind.two_point:
-        while True:
-            dx, dy = _point(rng, width, height, bases)
-            if math.hypot(dx - x, dy - y) >= MIN_TRANSPORT:
-                drop = (dx, dy)
-                break
+    return KINDS[rng.choices(names, weights=[KINDS[n].weight for n in names])[0]]
+
+
+def task_args(rng: random.Random, kind: TaskKind, x: float, y: float,
+              drop: Optional[Tuple[float, float]]) -> dict:
+    """Keyword arguments for Allocator.add_task: random priority and work energy."""
     return dict(x=x, y=y, priority=rng.randint(1, 5),
                 work_cost=rng.uniform(*kind.work_energy), kind=kind.name, drop=drop)

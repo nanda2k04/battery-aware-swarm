@@ -13,11 +13,11 @@ import sys
 
 from battery_swarm.core.allocator import Allocator
 from battery_swarm.core.config import SwarmConfig, DEFAULT_BASES as BASES
-from battery_swarm.core.energy import bay_point
+from battery_swarm.core.layout import OpenFloor, bay_point
 from battery_swarm.core.robot_model import RobotModel, TaskSpec, DEAD
-from battery_swarm.core.tasks import random_task
 
 OPEN = dict(warehouse_layout=0.0, idle_charge_after=10.0)   # the floor + settings docs/results were measured on
+FLOOR = OpenFloor(BASES)                                    # its task generator
 PROFILES = {'default': dict(),
             'demanding': dict(energy_per_unit=0.06, charge_rate=2.0, drain_variance=0.5)}
 EPSILONS = (0.2, 0.1, 0.05, 0.01, 0.001)
@@ -32,7 +32,7 @@ def run(cfg, seed, seconds=400, n=18, dt=0.1, rate=1.2):
     accepted = refused = bad = 0
     for step in range(int(seconds / dt)):
         if step % 5 == 0 and rng.random() < rate * 0.5:
-            alloc.add_task(**random_task(rng))
+            alloc.add_task(**FLOOR.random_task(rng))
         for r in robots.values():
             alloc.update_robot(r.view())
         for a in alloc.plan()[0]:

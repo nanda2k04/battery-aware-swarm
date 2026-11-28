@@ -240,7 +240,7 @@ function pos(r){
   const k = Math.max(0, Math.min(1, (t - a.ts) / Math.max(1e-3, b.ts - a.ts)));
   if (Math.hypot(pb[0] - pa[0], pb[1] - pa[1]) > 150) return k < 0.5 ? pa : pb;   // a jump (e.g. restart): don't glide
   return [pa[0] + (pb[0] - pa[0]) * k, pa[1] + (pb[1] - pa[1]) * k]; }
-function bayOf(rid, x, y){   // robots dock at any free charger, so show the one nearest to (x, y)
+function bayOf(x, y){   // robots dock at any free charger, so show the one nearest to (x, y)
   let bay = null, d2 = Infinity;
   S.bases.forEach(b => (b.bays || []).forEach(p => { const d = Math.hypot(p.x - x, p.y - y); if (d < d2){ d2 = d; bay = p; } }));
   return bay ? [bay.x, bay.y] : null; }
@@ -318,18 +318,18 @@ function draw(){
   S.tasks.forEach(t => { if (t.dx == null || !(t.status === 'Assigned' || t.id === selTask || t === hoverTask)) return; const s = px(4.5);
     g.fillStyle = C.bg; g.strokeStyle = t.id === selTask ? C.fg : C.neutral; g.lineWidth = px(1.4); g.fillRect(t.dx - s, t.dy - s, 2 * s, 2 * s); g.strokeRect(t.dx - s, t.dy - s, 2 * s, 2 * s); });
   S.tasks.forEach(t => taskMark(t, t.x, t.y, t.id === selTask));
-  // 4. selected robot: full route = to target, loaded leg, back to its own bay (the three mission-energy terms)
+  // 4. selected robot: full route = to target, loaded leg, back to the nearest charger (the three mission-energy terms)
   const sr = S.robots.find(r => r.id === sel);
   if (sr){ const [x, y] = pos(sr), t = tb.get(sr.task);
     const own = sr.path && sr.path.length ? sr.path : null;          // route to what it is heading for now
-    const by = own && sr.state === 'RETURNING' ? own[own.length - 1] : bayOf(sr.id, x, y);
+    const by = own && sr.state === 'RETURNING' ? own[own.length - 1] : bayOf(x, y);
     if (t){ const end = t.dx != null ? [t.dx, t.dy] : [t.x, t.y];
       if (!sr.carrying) poly(x, y, own || [[t.x, t.y]], C.fg, 2, [6, 5]);
       if (t.dx != null){ if (sr.carrying) poly(x, y, own || [end], C.fg, 2.2, null, true); else poly(t.x, t.y, tpath(t), C.fg, 2.2, null, true); }
       const q = tb.get(sr.next);
       if (q) poly(end[0], end[1], sr.next_path || [[q.x, q.y]], C.blue, 2, [1.5, 4]);
       const fin = q ? (q.dx != null ? [q.dx, q.dy] : [q.x, q.y]) : end, last = q || t;
-      const home = bayOf(sr.id, fin[0], fin[1]); poly(fin[0], fin[1], last.home && last.home.length ? last.home : home ? [home] : null, C.teal, 1.8, [1.5, 4]);
+      const home = bayOf(fin[0], fin[1]); poly(fin[0], fin[1], last.home && last.home.length ? last.home : home ? [home] : null, C.teal, 1.8, [1.5, 4]);
     } else if (by && sr.state === 'RETURNING') poly(x, y, own || [by], C.teal, 1.8, [1.5, 4]);
     if (by && sr.state === 'RETURNING'){ g.strokeStyle = C.teal; g.lineWidth = px(1.5); g.beginPath(); g.arc(by[0], by[1], 13, 0, 7); g.stroke(); } }
   // 5. robots: body hue + glyph = state, outer arc length = battery
@@ -536,7 +536,7 @@ function detail(){ const r = S.robots.find(x => x.id === sel); $('fb').disabled 
       v.Energy = `needs ${t.est.toFixed(1)}% incl. trip to a charger · work ${t.work_cost}% over ${t.work_time} s`;
     }
     if (r.next > 0) v.Next = `<span class="k-glyph">${q ? KG[q.kind] : ''}</span> ${q ? KLABEL[q.kind] : ''} T${r.next} · starts after T${r.task}`;
-    v.Drain = `${r.drain_n ? `learned <b>${r.drain_est.toFixed(2)}×</b> (${r.drain_n} missions)` : 'learning… prior 1.15×'} · true ${r.drain.toFixed(2)}×`;
+    v.Drain = `${r.drain_n ? `learned <b>${r.drain_est.toFixed(2)}×</b> (${r.drain_n} missions)` : `learning… prior ${(LIM.prior || 1.15).toFixed(2)}×`} · true ${r.drain.toFixed(2)}×`;
     v.Completed = `${r.workload} tasks`;
   }
   const html = DETAIL_ROWS.map(k => `<span>${k}</span><div${k === 'Drain' ? ' title="True value shown for the demo only; the allocator never sees it."' : ''}>${v[k] || NONE}</div>`).join('');

@@ -23,9 +23,11 @@ src/swarm_interfaces/           ROS msgs/srv (C++/CMake package that generates P
 src/battery_swarm/battery_swarm/
     core/                       PURE PYTHON, no rclpy imports — the decision logic
         config.py               SwarmConfig dataclass (all tunables) + DEFAULT_BASES
-        tasks.py                task KINDS (pick/transport/scan/restock), random_task() (open floor)
-        layout.py               floor layouts: Warehouse (default: docks, rack aisles, charging rows,
-                                one-way routing, task spawning by zone) and OpenFloor (original)
+        tasks.py                task KINDS (pick/transport/scan/restock), draw_kind(), task_args()
+        layout.py               floor layouts behind one interface (dist, route, relay_point,
+                                nearest_bay/start, snap, penetration, random_task, describe):
+                                Warehouse (default: docks, one-way rack aisles, chargers next to
+                                the work, tasks by zone) and OpenFloor (original, 3 round pads)
         energy.py               EnergyModel: travel, mission_energy (+ loaded carry leg), risk gate
         robot_model.py          RobotModel state machine, assign() (+ queue one), step(dt), abort
         allocator.py            Allocator: plan() auction, finish-time bids, relays, drain learning
@@ -35,7 +37,7 @@ src/battery_swarm/battery_swarm/
     dashboard_node.py           stdlib HTTP server + ROS client; JSON API
     web/index.html              single-file dashboard (vanilla JS, canvas)
 src/battery_swarm/launch/swarm.launch.py
-src/battery_swarm/test/test_core.py   54 tests (no ROS needed; the first 49 pin the open floor)
+src/battery_swarm/test/test_core.py   62 tests (no ROS needed; the first 49 pin the open floor)
 scripts/smoke_test.py, smoke.sh       end-to-end handoff test (needs the Docker image)
 scripts/compare_policies.py            ablation, 2 loads x 2 drain profiles, 95% CIs (headless, ~15 min)
 scripts/risk_calibration.py           does the risk gate keep its promise? (headless, ~5 min)
@@ -141,6 +143,10 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
 
 ## Conventions and gotchas
 
+- **Layout-specific behaviour lives behind the layout interface** (`core/layout.py`): no
+  `if layout.name == ...` elsewhere. Shared numbers are named constants or `SwarmConfig` fields;
+  sim-speed limits are `config.clamp_speed`. Check refactors with a deterministic fingerprint of
+  the headless swarm on both floors (identical before/after; done for the cleanup pass).
 - **Keep `core/` free of ROS imports.** Logic changes go in `core/` with a test in
   `test/test_core.py`; nodes stay thin. This is the project's main design rule.
 - Units: battery is percent, distances are map units, time is *simulated* seconds
@@ -230,7 +236,7 @@ Do not claim results the repo doesn't back (see "Verified" below).
 
 Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run the scripts to refresh).
 
-- 56 tests pass (one robot per charger; opportunity charging; warehouse routing/one-way/snap/zones/swarm; energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
+- 62 tests pass (code-review regressions; one robot per charger; opportunity charging; warehouse routing/one-way/snap/zones/swarm; energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
   queueing, relays, drain learning, free-bay docking, collision avoidance, headless 18-robot swarm).
 - **Risk gate keeps its promise** (`risk_calibration.py`, 5 seeds x 400 s): share of accepted
   missions ending in a low-battery give-back or death stays near or below ε for ε ≤ 0.05

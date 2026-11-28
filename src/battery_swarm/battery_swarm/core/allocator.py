@@ -1,7 +1,9 @@
 """Battery-aware auction. Pure logic, no ROS.
 
 A robot only bids on a task if its battery covers: travel to the task +
-the task's own work cost + travel from the task to the nearest base.
+the task's own work cost (+ the loaded carry for a transport) + travel from
+where the task ends to the nearest charger. Every travel is a route length in
+the floor layout (`layout.py`).
 Default (chance-constrained) rule: the chance of ending that mission below
 `cfg.safety_floor` must be at most `cfg.risk_epsilon`, given the allocator's
 uncertainty about the robot's real drain -- so the margin grows with the
@@ -13,9 +15,9 @@ import math
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .config import SwarmConfig
-from .energy import EnergyModel, Point, distance
-from .tasks import PAD_CLEAR
-from .robot_model import IDLE, EXECUTING, WORKING, CARRYING, RobotView
+from .energy import EnergyModel
+from .layout import Point
+from .robot_model import CARRYING, EXECUTING, IDLE, RETURNING, WORKING, RobotView
 from .tasks import kind_of
 
 PENDING = 'Pending'
@@ -146,7 +148,8 @@ class Allocator:
     def belief(self, robot_id: int) -> DrainBelief:
         if robot_id not in self.beliefs:
             e = self.energy
-            self.beliefs[robot_id] = DrainBelief(e.drain_mean, e.cfg.drain_variance ** 2 / 12.0)
+            # prior = fleet spread (uniform); never exactly 0, or updates would divide by it
+            self.beliefs[robot_id] = DrainBelief(e.drain_mean, max(1e-6, e.cfg.drain_variance ** 2 / 12.0))
         return self.beliefs[robot_id]
 
     def drain_estimate(self, robot_id: int) -> Tuple[Optional[float], Optional[float]]:
@@ -176,29 +179,14 @@ class Allocator:
     # -- planned relays --------------------------------------------------
 
     def _relay_points(self, task: TaskRecord) -> Optional[List[Point]]:
-        """Split a transport that no single robot may take into 2-4 equal legs, each of
-        which passes the eligibility gate for a fully charged robot. Relay points are
-        nudged out of charging pads. None if even 4 legs are not enough."""
+        """Split a transport that no single robot may take into 2-4 equal shares of its
+        route, each of which passes the eligibility gate for a fully charged robot (the
+        layout keeps hand-over points out of charging pads). None if 4 legs are not enough."""
         if self.cfg.relay_split <= 0 or task.drop is None:
             return None
-        (x0, y0), (x1, y1) = (task.x, task.y), task.drop
-        layout = self.energy.layout
+        a, b = (task.x, task.y), task.drop
         for n in range(2, 5):
-            pts = [(x0, y0)]
-            for i in range(1, n):
-                f = i / n                          # equal shares of the route (open floor: a straight line)
-                px_, py_ = layout.point_along((x0, y0), (x1, y1), f)
-                for bx, by in (self.energy.bases if layout.name == 'open' else ()):   # keep out of the pads
-                    d = distance(px_, py_, bx, by)
-                    if d < PAD_CLEAR:
-                        if d < 1e-6:                  # right on the base: step aside, across the route
-                            L = distance(x0, y0, x1, y1) or 1.0
-                            ux, uy = -(y1 - y0) / L, (x1 - x0) / L
-                        else:
-                            ux, uy = (px_ - bx) / d, (py_ - by) / d
-                        px_, py_ = bx + ux * PAD_CLEAR, by + uy * PAD_CLEAR
-                pts.append((px_, py_))
-            pts.append((x1, y1))
+            pts = [a] + [self.energy.layout.relay_point(a, b, i / n) for i in range(1, n)] + [b]
             if all(self.energy.is_serviceable(a[0], a[1], task.work_cost, b)
                    for a, b in zip(pts, pts[1:])):
                 return pts[1:-1]
@@ -242,8 +230,11 @@ class Allocator:
             t.refused[robot_id] = battery if battery is not None else 0.0
         if r and r.queued_task_id == task_id:
             r.queued_task_id = -1                # only the queued slot frees up
-        elif r and r.state in (IDLE, EXECUTING):
-            r.state = 'RETURNING'  # don't re-bid it before its next broadcast
+        elif r and r.current_task_id == task_id:
+            # it gave back what it was doing (refused, or aborted mid-task, even while
+            # working or carrying): it is heading to charge, so don't offer it anything
+            # before its next broadcast
+            r.state = RETURNING
             r.current_task_id = -1
         if t and t.status != COMPLETED:
             t.status = PENDING

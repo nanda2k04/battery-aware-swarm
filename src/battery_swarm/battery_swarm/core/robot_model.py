@@ -12,10 +12,11 @@ released task then starts from that point, so the next robot carries it on.
 from dataclasses import dataclass
 import math
 import random
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from .config import SwarmConfig
-from .energy import EnergyModel, Point, distance
+from .energy import EnergyModel
+from .layout import Point, distance
 
 IDLE = 'IDLE'
 EXECUTING = 'EXECUTING'
@@ -30,11 +31,15 @@ DEAD = 'DEAD'
 # set_down_at is where a load was left (released while carrying), else None.
 RobotEvent = Tuple[str, int, str, Optional[Tuple[float, float]]]
 
-STALL_WINDOW = 12   # recent moves examined for dithering
-STALL_HOLD = 4.0    # simulated seconds to wait before trying again
-BAY_SLACK = 150.0   # a free bay may be at most this much further (by route) than the nearest one
-WAIT_RADIUS = 45.0  # a taken charger: wait this far from it (clear of the robot charging there)
-WAIT_PATIENCE = 3.0 # simulated seconds of waiting before trying any free bay we can still reach
+STALL_WINDOW = 12      # recent moves examined for dithering
+STALL_HOLD = 4.0       # simulated seconds to wait before trying again
+BAY_SLACK = 150.0      # a free bay may be at most this much further (by route) than the nearest one
+BAY_TAKEN = 12.0       # a bay is taken if another robot's centre is this close to it
+BAY_AVOID = 8.0        # seconds to avoid a bay we got stuck trying to reach
+RETARGET_EVERY = 1.0   # seconds between re-picking a free bay while returning
+WAIT_RADIUS = 45.0     # a taken charger: wait this far from it (clear of the robot charging there)
+WAIT_PATIENCE = 3.0    # simulated seconds of waiting before trying any free bay we can still reach
+WAIT_RETARGET = 0.5    # while waiting, look for a free bay at least this often
 
 
 @dataclass
@@ -99,12 +104,12 @@ class RobotModel:
         self._hold = 0.0                            # seconds left to wait out a jam
         self.vx = 0.0   # map units per simulated second, broadcast so neighbours can extrapolate
         self.vy = 0.0
-        self._base_target: Optional[Point] = None
-        own, d_own = self.energy.nearest_base(x, y, robot_id)
+        self._bay_target: Optional[Point] = None
+        own, d_own = self.energy.nearest_charger(x, y, robot_id)
         self.bay: Optional[Point] = own if d_own <= self.arrive_tol else None  # bay we are parked in
         self._retarget = 0.0                        # seconds until we re-pick a free bay
-        self._blocked: dict = {}                    # bay -> seconds we avoid it (couldn't get in)
-        self._idle_time = 0.0                       # idle away from base, unassigned
+        self._blocked: Dict[Point, float] = {}      # bay -> seconds we avoid it (couldn't get in)
+        self._idle_time = 0.0                       # idle away from a charger, unassigned
         self.waiting = 0.0                          # seconds spent waiting for a taken charger
         self.phase = ''                             # WORKING: 'work', 'load' or 'unload'
         self.queued: Optional[TaskSpec] = None      # next task, claimed while busy
@@ -240,18 +245,18 @@ class RobotModel:
                 if self._blocked[b] <= 0:
                     del self._blocked[b]
             self._retarget -= dt
-            if self._hold > 0 and self._base_target is not None:
-                self._blocked[self._base_target] = 8.0    # walled in: try another bay
+            if self._hold > 0 and self._bay_target is not None:
+                self._blocked[self._bay_target] = BAY_AVOID   # walled in: try another bay
                 self._retarget = 0.0
             if self._retarget <= 0:
-                self._base_target = self._free_bay(neighbors)
-                self._retarget = 1.0
-            tgt, solo = self._base_target, self.energy.layout.exclusive_bays
+                self._bay_target = self._free_bay(neighbors)
+                self._retarget = RETARGET_EVERY
+            tgt, solo = self._bay_target, self.energy.layout.exclusive_bays
             if solo and self._taken(tgt, neighbors) and distance(self.x, self.y, *tgt) <= WAIT_RADIUS:
                 # One robot per charger: hold short of a taken bay (no motion, no energy) and
                 # look for a free one; after a while accept any free bay we can still reach.
                 self.waiting += dt
-                self._retarget = min(self._retarget, 0.5)
+                self._retarget = min(self._retarget, WAIT_RETARGET)
             elif self._goto(tgt[0], tgt[1], dt, neighbors, exact=solo):
                 self.state = CHARGING
                 self.bay = tgt
@@ -263,7 +268,7 @@ class RobotModel:
                 self.state = IDLE
 
         elif self.state == IDLE:
-            if self._at_base():
+            if self._at_charger():
                 if distance(self.x, self.y, *self.bay) > self.dock_tol:   # settle into the bay
                     self._move(self.bay[0], self.bay[1], dt, neighbors)
                 self._charge(dt)
@@ -276,40 +281,40 @@ class RobotModel:
                         and self.battery < self.cfg.resume_charge):
                     self._start_return()
 
-        if self.battery <= 0 and self.state not in (CHARGING,):
+        if self.battery <= 0 and self.state != CHARGING:
             self._die(events)
         return events
 
     # -- internals ------------------------------------------------------
 
-    def _at_base(self) -> bool:
+    def _at_charger(self) -> bool:
         return self.bay is not None and distance(self.x, self.y, *self.bay) <= self.arrive_tol
 
     def _start_return(self) -> None:
         self._idle_time = 0.0
         self.waiting = 0.0
-        self._base_target, _ = self.energy.nearest_base(self.x, self.y, self.id)
+        self._bay_target, _ = self.energy.nearest_charger(self.x, self.y, self.id)
         self._retarget = 0.0                    # pick a free bay on the next step
         self.state = RETURNING
 
     @staticmethod
     def _taken(bay: Point, neighbors: Sequence[Point]) -> bool:
-        return any(distance(ox, oy, *bay) < 12.0 for ox, oy in neighbors)
+        return any(distance(ox, oy, *bay) < BAY_TAKEN for ox, oy in neighbors)
 
     def _free_bay(self, neighbors: Sequence[Point]) -> Point:
         """Any free bay will do, like a real fleet's chargers, but only one close to the
-        nearest bay by route (open floor: at the nearest base; warehouse: any station).
+        nearest bay by route (warehouse: any charger; open floor: at the nearest base).
         A bay is taken if a robot sits on it; bays we recently failed to get into are
         skipped, so inner bays walled in by charging robots are avoided. We keep our
         current bay while it stays free: re-picking every second sent low robots chasing
-        bays across the floor until they ran out. If nothing near is free, we head for
-        the nearest bay and charge beside it."""
+        bays across the floor until they ran out. If nothing near is free we head for the
+        nearest bay anyway (warehouse: wait short of it; open floor: charge beside it)."""
         bays = self.energy.layout.bay_candidates(self.x, self.y)
         d = {p: self.energy.dist(self.x, self.y, *p) for p in bays}
         near = min(d.values())
         # How far out of our way we may go for a free bay: at most half of what the battery
-        # has left beyond reaching the nearest one. A low robot goes to the nearest bay and
-        # charges beside it if it is taken (detouring to a free one stranded robots).
+        # has left beyond reaching the nearest one, so a low robot heads for the nearest bay
+        # (detouring to far free bays stranded robots).
         per_unit = self.cfg.energy_per_unit * self._expected_drain * self.mission_drain
         spare = (self.battery - self.cfg.safety_floor) / per_unit - near if per_unit > 0 else BAY_SLACK
         slack = min(BAY_SLACK, max(0.0, spare / 2.0))
@@ -319,7 +324,7 @@ class RobotModel:
         def ok(p):
             return (p not in self._blocked and d[p] <= near + slack
                     and not self._taken(p, neighbors))
-        cur = self._base_target
+        cur = self._bay_target
         if cur in d and ok(cur):
             return cur
         free = [p for p in bays if ok(p)]
@@ -463,7 +468,8 @@ class RobotModel:
 
     def _work(self, dt: float, events: List[RobotEvent]) -> None:
         slice_ = min(dt, self.work_left)
-        self._spend(self._stage_energy() * slice_ / self._stage_time())
+        stage = self._stage_time()
+        self._spend(self._stage_energy() * (slice_ / stage if stage > 0 else 1.0))
         self.work_left -= slice_
         if self.work_left <= 1e-9:
             if self.phase == 'load':             # loaded: now carry it to the drop-off
@@ -494,7 +500,8 @@ class RobotModel:
             remaining = (e.travel(e.dist(self.x, self.y, *end)) * self.cfg.loaded_drain
                          + stage_e + e.return_energy(*end, self.id))
         else:
-            left = stage_e * self.work_left / self._stage_time()
+            stage = self._stage_time()
+            left = stage_e * self.work_left / stage if stage > 0 else 0.0
             if self.phase == 'load':
                 remaining = (left + stage_e + e.carry_energy(t.x, t.y, t.drop)
                              + e.return_energy(*end, self.id))

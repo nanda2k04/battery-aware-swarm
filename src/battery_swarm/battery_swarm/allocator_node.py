@@ -1,3 +1,4 @@
+import math
 import random
 
 import rclpy
@@ -14,6 +15,7 @@ from std_srvs.srv import SetBool
 from .core.allocator import Allocator, COMPLETED
 from .core.robot_model import RobotView
 from .core.tasks import kind_of
+from .core.config import clamp_speed
 from .ros_params import load_config
 
 TICK = 0.2
@@ -25,15 +27,10 @@ class AllocatorNode(Node):
         super().__init__('allocator_node')
         self.declare_parameter('auto_gen', True)
         self.declare_parameter('auto_gen_rate', 0.65)  # tasks per simulated second (warehouse: ~85 % of fleet capacity)
-        self.declare_parameter('default_work_cost', 4.0)
         cfg, bases = load_config(self)
-        self.cfg = cfg
-        self.bases = bases
         self.alloc = Allocator(cfg, bases)
         self.auto_gen = bool(self.get_parameter('auto_gen').value)
         self.auto_rate = float(self.get_parameter('auto_gen_rate').value)
-        self.default_work = float(self.get_parameter('default_work_cost').value)
-        self.completed = 0
         self.time_scale = 1.0
         self.rng = random.Random()
         self.true_drain = {}   # display only: the allocator never uses it
@@ -71,7 +68,6 @@ class AllocatorNode(Node):
 
     def _on_done(self, m: TaskCompleted):
         self.alloc.on_completed(m.robot_id, m.task_id)
-        self.completed += 1
         self._event('completed', m.robot_id, m.task_id, f'Robot {m.robot_id} finished task {m.task_id}')
 
     def _on_released(self, m: TaskReleased):
@@ -84,7 +80,7 @@ class AllocatorNode(Node):
                     f'({m.reason.replace("_", " ")}, {m.battery:.0f}%{where}) -> re-auction')
 
     def _on_speed(self, m: Float64):
-        self.time_scale = max(0.1, min(20.0, m.data))
+        self.time_scale = clamp_speed(m.data)
 
     # -- services ---------------------------------------------------------
 
@@ -107,9 +103,19 @@ class AllocatorNode(Node):
 
     # -- loop -------------------------------------------------------------
 
+    def _arrivals(self, mean: float) -> int:
+        """A Poisson-distributed number of new tasks with this mean (Knuth's method)."""
+        limit, k, p = math.exp(-mean), 0, self.rng.random()
+        while p > limit:
+            k += 1
+            p *= self.rng.random()
+        return k
+
     def _tick(self):
-        if self.auto_gen and random.random() < self.auto_rate * TICK * self.time_scale:
-            self.alloc.add_task(**self.alloc.energy.layout.random_task(self.rng))   # placed by zone
+        if self.auto_gen:
+            # Poisson arrivals: the right rate at any sim speed (one-per-tick capped it at ~8x)
+            for _ in range(self._arrivals(self.auto_rate * TICK * self.time_scale)):
+                self.alloc.add_task(**self.alloc.energy.layout.random_task(self.rng))   # placed by zone
 
         assignments, events = self.alloc.plan()
         for a in assignments:

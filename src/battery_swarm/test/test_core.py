@@ -3,10 +3,11 @@ import random
 
 from battery_swarm.core.allocator import Allocator, PENDING, ASSIGNED, COMPLETED, INFEASIBLE
 from battery_swarm.core.config import SwarmConfig, DEFAULT_BASES
-from battery_swarm.core.energy import EnergyModel, bay_point
+from battery_swarm.core.energy import EnergyModel
+from battery_swarm.core.layout import OpenFloor, bay_point
 from battery_swarm.core.robot_model import (
-    RobotModel, TaskSpec, IDLE, EXECUTING, WORKING, CARRYING, RETURNING, CHARGING, DEAD)
-from battery_swarm.core.tasks import KINDS, PICK, TRANSPORT, SCAN, RESTOCK, random_task
+    RobotModel, RobotView, TaskSpec, IDLE, EXECUTING, WORKING, CARRYING, RETURNING, CHARGING, DEAD)
+from battery_swarm.core.tasks import KINDS, PICK, TRANSPORT, SCAN, RESTOCK
 
 
 def spec_of(t):
@@ -21,6 +22,8 @@ def OpenCfg(**kw):
 
 CFG = OpenCfg()
 BASES = DEFAULT_BASES
+OPEN = OpenFloor(BASES)                  # open-floor task generator
+
 
 
 def run(robot, seconds, dt=0.1):
@@ -95,7 +98,7 @@ def test_stranded_robot_dies():
     r = RobotModel(1, 300, 200, CFG, BASES)
     r.set_battery(0.2)
     r.state = RETURNING
-    r._base_target = (500, 300)
+    r._bay_target = (500, 300)
     run(r, 5)
     assert r.state == DEAD
 
@@ -462,7 +465,7 @@ def test_random_tasks_follow_the_kind_rules():
     rng = random.Random(4)
     seen = set()
     for _ in range(300):
-        kw = random_task(rng)
+        kw = OPEN.random_task(rng)
         seen.add(kw['kind'])
         lo, hi = KINDS[kw['kind']].work_energy
         assert lo <= kw['work_cost'] <= hi
@@ -479,7 +482,7 @@ def test_transport_without_dropoff_is_rejected_and_single_point_ignores_one():
     a = Allocator(CFG, BASES)
     try:
         a.add_task(100, 100, 1, 3.0, kind=TRANSPORT)
-        assert False, 'expected ValueError'
+        raise AssertionError('expected ValueError')
     except ValueError:
         pass
     t = a.add_task(100, 100, 1, 3.0, kind=SCAN, drop=(500, 500))
@@ -608,7 +611,7 @@ def _learning_run(drain, missions=8, seed=0):
     a = Allocator(cfg, BASES)
     rng = random.Random(seed)
     for _ in range(missions):
-        t = a.add_task(rng.uniform(560, 900), rng.uniform(60, 160), 3, 3.0, kind=PICK)
+        a.add_task(rng.uniform(560, 900), rng.uniform(60, 160), 3, 3.0, kind=PICK)
         r.set_battery(100.0)
         a.update_robot(r.view())
         for asg in a.plan()[0]:
@@ -734,7 +737,7 @@ def test_warehouse_swarm_works_without_deaths_or_touching_racks():
     def check(robots):
         for r in robots.values():
             worst[0] = max(worst[0], w.penetration(r.x, r.y, WH.robot_radius))
-        on_bay = [r.bay for r in robots.values() if r.state == CHARGING or (r.state == IDLE and r._at_base())]
+        on_bay = [r.bay for r in robots.values() if r.state == CHARGING or (r.state == IDLE and r._at_charger())]
         shared[0] += len(on_bay) - len(set(on_bay))          # one robot per charger
     stats, alloc = simulate(seconds=300, seed=1, cfg=WH, on_step=check)
     assert stats['dead'] == 0
@@ -761,7 +764,7 @@ def test_a_taken_charger_is_never_shared():
     w = WL.Warehouse()
     bay = w.bays[0]                                  # a rack-end charger in the middle cross-aisle
     parked = RobotModel(1, *bay, WH, BASES)          # sits in it, charging
-    assert parked._at_base()
+    assert parked._at_charger()
     r = RobotModel(2, bay[0] + 70.0, bay[1] + 30.0, WH, BASES, drain_factor=1.0)
     r.set_battery(20.0)
     r._start_return()
@@ -773,3 +776,54 @@ def test_a_taken_charger_is_never_shared():
             break
     assert closest > 26.0                            # never squeezed in beside the charging robot
     assert r.state == CHARGING and r.bay != bay      # charged at another, free bay instead
+
+
+# --- regressions from the code review ---------------------------------------
+
+def test_distance_cache_tells_apart_points_either_side_of_an_aisle_end():
+    w = WL.Warehouse()
+    bay, a1, a2 = (500.0, 30.0), (170.0, 119.6), (170.0, 120.3)   # back cross-aisle vs inside aisle 2
+    w.dist(a1, bay)                                                # fills the cache first
+    fresh = WL.Warehouse()
+    assert abs(w.dist(a2, bay) - fresh._length(fresh._path(a2, bay))) < 1.5
+
+
+def test_best_case_start_respects_one_way_aisles():
+    w = WL.Warehouse()
+    em = EnergyModel(WH, BASES)
+    task = (82.0, 150.0)                                           # in aisle 1 (southbound)
+    start = min(w.dist(b, task) for b in w.bays)                   # from a charger *to* the task
+    assert abs(w.nearest_start(*task) - start) < 1e-9
+    assert em.best_case_energy(*task, 2.0) >= em.travel(start) + 2.0
+
+
+def test_zero_drain_variance_does_not_crash_learning():
+    a = Allocator(OpenCfg(drain_variance=0.0), BASES)
+    a.belief(1).observe(1.1, 0.01)                                 # used to divide by zero
+    assert a.belief(1).n == 1
+
+
+def test_give_back_while_carrying_frees_the_robot_in_the_allocator_view():
+    a = Allocator(OpenCfg(), BASES)
+    t = a.add_task(300, 300, 3, 2.0, kind=TRANSPORT, drop=(600, 300))
+    a.update_robot(RobotView(1, 400, 300, 30.0, CARRYING, current_task_id=t.id, carrying=True))
+    t.status, t.assigned_to = ASSIGNED, 1
+    a.on_released(1, t.id, 30.0, at=(400, 300))
+    assert a.robots[1].current_task_id == -1 and a.robots[1].state == RETURNING
+    assert all(asg.robot_id != 1 for asg in a.plan()[0])           # nothing queued on a leaving robot
+
+
+def test_warehouse_relay_points_are_never_inside_an_aisle_or_on_a_charger():
+    w, rng = WL.Warehouse(), random.Random(11)
+    for _ in range(300):
+        a, b = _random_spot(rng, w), _random_spot(rng, w)
+        for f in (0.25, 0.5, 0.75):
+            p = w.relay_point(a, b, f)
+            assert w._level(*p)[0] in (0, 2, 4)                    # a cross-aisle, not a one-way aisle
+            assert all(math.hypot(p[0] - x, p[1] - y) >= 26 for x, y in w.bays)
+
+
+def test_zero_work_time_task_completes_without_dividing_by_zero():
+    r = RobotModel(1, 100, 300, OpenCfg(drain_noise=0.0), BASES)
+    r.assign(TaskSpec(1, 110, 300, 1.0, work_time=0.0))
+    assert any(k == 'completed' for k, *_ in run(r, 3.0))

@@ -24,12 +24,12 @@ Run: PYTHONPATH=src/battery_swarm python3 scripts/compare_policies.py [seeds]
 """
 import math, random, statistics, sys
 from battery_swarm.core.config import SwarmConfig, DEFAULT_BASES as BASES
-from battery_swarm.core.energy import bay_point
+from battery_swarm.core.layout import OpenFloor, bay_point
 from battery_swarm.core.robot_model import RobotModel, TaskSpec, DEAD, CHARGING, RETURNING
 from battery_swarm.core.allocator import Allocator, DrainBelief
-from battery_swarm.core.tasks import random_task
 
 OPEN = dict(warehouse_layout=0.0, idle_charge_after=10.0)   # the floor + settings docs/results were measured on
+FLOOR = OpenFloor(BASES)                                    # its task generator
 PROFILES = {
     'default': dict(),
     'demanding': dict(energy_per_unit=0.06, charge_rate=2.0, drain_variance=0.5),
@@ -68,7 +68,7 @@ def run(cfg, seed, rate=1.2, seconds=400, n=18, dt=0.1, oracle=False):
     created, service = {}, []
     for step in range(int(seconds / dt)):
         if step % 5 == 0 and rng.random() < rate * 0.5:     # a draw every 0.5 s
-            t = alloc.add_task(**random_task(rng))
+            t = alloc.add_task(**FLOOR.random_task(rng))
             specs[t.id] = t
             created[t.id] = step * dt
         for r in robots.values():
@@ -124,7 +124,7 @@ def main(seeds=range(1, 11)):
                 if name == 'fixed 20%':
                     base = rs
                 d = ci([a['done'] - b['done'] for a, b in zip(rs, base)]) if base else (float('nan'), 0)
-                f = lambda k: '%.1f+-%.1f' % ci([r[k] for r in rs])
+                f = lambda k, rs=rs: '%.1f+-%.1f' % ci([r[k] for r in rs])
                 print(f'{lname:9} {pname:9} {name:26} {f("done"):>11} {"%+.1f+-%.1f" % d:>16} {f("dead"):>9} '
                       f'{f("handoffs"):>12} {ci([r["relays"] for r in rs])[0]:6.1f} '
                       f'{ci([r["service"] for r in rs])[0]:10.1f} {ci([r["p90"] for r in rs])[0]:7.1f}', flush=True)

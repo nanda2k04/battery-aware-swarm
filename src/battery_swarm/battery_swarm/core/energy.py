@@ -1,9 +1,10 @@
+"""Energy model: what a mission costs and whether a robot may take it. Pure logic, no ROS."""
 import math
 from statistics import NormalDist
 from typing import Optional, Sequence, Tuple
 
 from .config import SwarmConfig
-from .layout import BAYS_PER_BASE, Point, bay_point, distance, make_layout  # noqa: F401 (re-exported)
+from .layout import Point, make_layout
 
 
 class EnergyModel:
@@ -34,7 +35,7 @@ class EnergyModel:
                      drain_sd: Optional[float] = None) -> float:
         """Battery to set aside for a mission whose nominal cost is `nominal`:
         expected use plus z standard deviations (so the margin grows with the
-        mission), plus the docking allowance for congestion at the base."""
+        mission), plus the docking allowance for congestion at the chargers."""
         mu = self.drain_mean if drain_mean is None else drain_mean
         sd = self.drain_sd if drain_sd is None else drain_sd
         return (nominal + self.travel(self.cfg.dock_allowance)) * (mu + self.z * sd)
@@ -54,14 +55,15 @@ class EnergyModel:
         """Route length from a to b in this layout."""
         return self.layout.dist((ax, ay), (bx, by))
 
-    def nearest_base(self, x: float, y: float,
-                     robot_id: Optional[int] = None) -> Tuple[Point, float]:
-        """Nearest charger and the route length to it (open floor: the nearest base, or
-        with a robot_id that robot's own bay there; warehouse: the nearest charging bay)."""
+    def nearest_charger(self, x: float, y: float,
+                        robot_id: Optional[int] = None) -> Tuple[Point, float]:
+        """Nearest charger and the route length to it (warehouse: the nearest bay; open
+        floor: the nearest base, or with a robot_id that robot's own bay there)."""
         return self.layout.nearest_bay(x, y, robot_id)
 
     def return_energy(self, x: float, y: float, robot_id: Optional[int] = None) -> float:
-        return self.travel(self.nearest_base(x, y, robot_id)[1])
+        """Energy to reach the nearest charger from (x, y)."""
+        return self.travel(self.nearest_charger(x, y, robot_id)[1])
 
     def carry_energy(self, task_x: float, task_y: float, drop: Optional[Point]) -> float:
         """Travel from pickup to drop-off while loaded (0 for single-point tasks)."""
@@ -73,7 +75,7 @@ class EnergyModel:
                        task_x: float, task_y: float, work_cost: float,
                        robot_id: Optional[int] = None, drop: Optional[Point] = None) -> float:
         """Energy to go to the task, do its work, carry the load to `drop` (transport
-        tasks only, at the loaded rate), and then reach the nearest base."""
+        tasks only, at the loaded rate), and then reach the nearest charger."""
         end = drop if drop is not None else (task_x, task_y)
         to_task = self.travel(self.dist(from_x, from_y, task_x, task_y))
         return (to_task + work_cost + self.carry_energy(task_x, task_y, drop)
@@ -81,8 +83,9 @@ class EnergyModel:
 
     def best_case_energy(self, task_x: float, task_y: float, work_cost: float,
                          drop: Optional[Point] = None) -> float:
-        """Cheapest possible mission: starting from the closest base."""
-        _, d = self.nearest_base(task_x, task_y)
+        """Cheapest possible mission: a fresh robot leaving the charger closest (by route)
+        to the task, then back to the charger nearest to where the task ends."""
+        d = self.layout.nearest_start(task_x, task_y)
         end = drop if drop is not None else (task_x, task_y)
         return (self.travel(d) + work_cost + self.carry_energy(task_x, task_y, drop)
                 + self.return_energy(end[0], end[1]))

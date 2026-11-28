@@ -10,12 +10,14 @@ from std_msgs.msg import Float64
 from swarm_interfaces.msg import (
     BatteryOverride, RobotState, TaskAssignment, TaskCompleted, TaskReleased)
 
+from .core.config import clamp_speed
 from .core.robot_model import RobotModel, TaskSpec
 from .ros_params import load_config
 
 STEP_PERIOD = 0.1
 STATE_PERIOD = 0.05  # 20 Hz so neighbours can avoid us at high sim speed
 MAX_EXTRAPOLATION = 3.0  # simulated seconds
+NEIGHBOR_TIMEOUT = 5.0   # wall seconds without a broadcast: that robot is gone (not an obstacle)
 
 
 class RobotNode(Node):
@@ -63,6 +65,8 @@ class RobotNode(Node):
     def _neighbor_positions(self, extra_sim: float):
         """Other robots' positions now, dead-reckoned from their last broadcast."""
         now = time.monotonic()
+        for rid in [rid for rid, n in self.neighbors.items() if now - n[4] > NEIGHBOR_TIMEOUT]:
+            del self.neighbors[rid]
         out = []
         for x, y, vx, vy, t in self.neighbors.values():
             age = min(MAX_EXTRAPOLATION, (now - t) * self.time_scale + extra_sim)
@@ -84,7 +88,7 @@ class RobotNode(Node):
             self.get_logger().info(f'battery forced to {msg.battery:.0f}%')
 
     def _on_speed(self, msg: Float64):
-        self.time_scale = max(0.1, min(20.0, msg.data))
+        self.time_scale = clamp_speed(msg.data)
 
     def _step(self):
         # Simulated time advances time_scale x faster than wall time, in <=0.1s slices.

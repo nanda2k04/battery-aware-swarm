@@ -21,7 +21,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Float64
 from std_srvs.srv import SetBool
 
-from battery_swarm.core.config import SwarmConfig
+from battery_swarm.core.config import SwarmConfig, clamp_speed
 from battery_swarm.core.layout import OpenFloor, Warehouse
 from battery_swarm.core.tasks import KINDS
 from swarm_interfaces.msg import BatteryOverride, SwarmEvent, SwarmState
@@ -54,7 +54,7 @@ class DashboardNode(Node):
                       for k in KINDS.values()]
         c = SwarmConfig()   # the shared defaults the robot and allocator nodes run with
         self.limits = dict(low=c.low_battery_return, reserve=c.reserve, floor=c.safety_floor,
-                           resume=c.resume_charge)
+                           resume=c.resume_charge, prior=1.0 + c.drain_variance / 2.0)
 
         self.create_subscription(SwarmState, '/swarm_state', self._on_state, 5)
         self.create_subscription(SwarmEvent, '/swarm_events', self._on_event, 50)
@@ -181,7 +181,7 @@ class DashboardNode(Node):
         return {'ok': bool(res and res.success)}
 
     def set_speed(self, speed):
-        self.speed_pub.publish(Float64(data=max(0.1, min(20.0, float(speed)))))
+        self.speed_pub.publish(Float64(data=clamp_speed(speed)))
         return {'ok': True}
 
     def set_battery(self, robot_id, battery):
@@ -228,7 +228,7 @@ def make_handler(node: DashboardNode):
                 else:
                     return self._send(404, b'{}')
                 self._send(200, json.dumps(out).encode())
-            except (KeyError, ValueError) as e:
+            except (KeyError, ValueError, TypeError) as e:     # missing / malformed fields
                 self._send(400, json.dumps({'error': str(e)}).encode())
 
     return Handler
