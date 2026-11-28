@@ -7,6 +7,7 @@ POST /api/battery   {robot_id, battery}   (force a robot's battery, for demos/te
 POST /api/autogen   {enabled}
 POST /api/speed     {speed}           (simulation time multiplier)
 """
+import hashlib
 import json
 import os
 import threading
@@ -47,6 +48,7 @@ class DashboardNode(Node):
         self.history = deque(maxlen=120)       # one sample per wall-clock second
         self._last_sample = 0.0
         self.lock = threading.Lock()
+        self.build = hashlib.sha1(_html()).hexdigest()[:12]   # page version: open pages reload when it changes
         self.kinds = [dict(name=k.name, label=k.label, work_time=k.work_time,
                            two_point=k.two_point, energy=list(k.work_energy))
                       for k in KINDS.values()]
@@ -150,7 +152,7 @@ class DashboardNode(Node):
         with self.lock:
             return {**(self.state or {'robots': [], 'tasks': [], 'bases': [], 'layout': None, 'stats': {}}),
                     'events': list(self.events), 'history': list(self.history),
-                    'kinds': self.kinds, 'limits': self.limits}
+                    'kinds': self.kinds, 'limits': self.limits, 'build': self.build}
 
     def _call(self, client, req, timeout=2.0):
         if not client.wait_for_service(timeout_sec=timeout):

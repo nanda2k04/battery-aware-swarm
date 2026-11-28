@@ -281,6 +281,7 @@ function plan(){
         g.strokeStyle = 'rgba(77,163,255,0.45)'; g.lineWidth = px(1); g.strokeRect(p.x - 14, p.y - 14, 28, 28);
         g.fillStyle = 'rgba(77,163,255,0.7)'; g.fillRect(p.x - 5, p.y - 16, 10, 3); });   // contact on the rack end
       return; }
+    if (L && L.name === 'warehouse') return;   // round pads exist only on the open floor
     const rad = Math.max(40, ...(b.bays || []).map(p => Math.hypot(p.x - b.x, p.y - b.y) + 18));
     g.fillStyle = 'rgba(77,163,255,0.06)'; g.beginPath(); g.arc(b.x, b.y, rad, 0, 7); g.fill();
     g.strokeStyle = 'rgba(77,163,255,0.35)'; g.lineWidth = px(1); g.setLineDash([px(4), px(4)]); g.stroke(); g.setLineDash([]);
@@ -291,7 +292,7 @@ function plan(){
     else label(z.label.toUpperCase(), x0 + 2, y0 - 9, 10, '#8f9ab0', 'left', 700); });
   S.bases.forEach(b => { if (b.shape === 'row' && b.rect) label(b.label, b.rect[0] + 4, b.rect[3] + 9, 11, '#9fc9ff');
     else if (b.shape === 'spots'){ const p = b.bays[0]; label(b.label, p.x - 20, p.y, 10, '#9fc9ff', 'right'); }
-    else { const rad = Math.max(40, ...(b.bays || []).map(p => Math.hypot(p.x - b.x, p.y - b.y) + 18));
+    else if (!L || L.name !== 'warehouse'){ const rad = Math.max(40, ...(b.bays || []).map(p => Math.hypot(p.x - b.x, p.y - b.y) + 18));
       label(b.label || 'Base ' + (b.id + 1), b.x, b.y - rad - 9, 11, '#9fc9ff', 'center'); } }); }
 
 function draw(){
@@ -362,7 +363,7 @@ function svgShape(kind, filled){ const f = filled ? '#7d8799' : C.bg, s = filled
   const p = {pick:'<circle cx="8" cy="8" r="5"/>', transport:'<path d="M8 2 L14 8 L8 14 L2 8Z"/>', scan:'<path d="M8 2 L14 13 L2 13Z"/>',
     restock:'<path d="M6 2h4v4h4v4h-4v4H6v-4H2V6h4z"/>'}[kind];
   return `<svg viewBox="0 0 16 16"><g fill="${f}" stroke="${s}" stroke-width="1.5">${p}</g></svg>`; }
-let legendFor = null;
+let legendFor = null, BUILD = null;
 function legend(){ $('legend').innerHTML = `
  <div><b>Robot state</b><span>${svgDot('#1d2330', C.idle, '')} Idle</span><span>${svgDot(C.blue, C.blue, '▶')} Driving / working</span><span>${svgDot(C.blue, C.blue, '■')} Carrying load</span><span>${svgDot(C.teal, C.teal, '⚡')} Returning / charging</span><span>${svgDot('#5a1f23', C.red, '✕', C.red)} Dead</span></div>
  <div><b>Battery (ring)</b><span>${svgArc(C.neutral, .8)} ≥ ${LIM.low}% ok</span><span>${svgArc(C.amber, .3)} &lt; ${LIM.low}% goes to charge</span><span>${svgArc(C.red, .12)} &lt; ${LIM.reserve}% critical</span></div>
@@ -565,6 +566,9 @@ async function tick(){
     if (d.limits) LIM = d.limits;
     if (d.kinds && d.kinds.length && !$('f-kind').options.length){ d.kinds.forEach(k => { KLABEL[k.name] = k.label;
       $('f-kind').add(new Option(`${KG[k.name] || ''} ${k.label} (${k.work_time}s)`, k.name)); }); }
+    // The server was rebuilt with a different page: reload, or this old copy keeps drawing
+    // new data with old code (that is how stale "base pad" circles appeared).
+    if (d.build){ if (BUILD == null) BUILD = d.build; else if (d.build !== BUILD){ location.reload(); return; } }
     const first = !S.kinds.length; S = d; lastOk = Date.now(); if (first){ legend(); hint(); }
     if ((S.layout && S.layout.name) !== legendFor) legend();
     logEvents(d.events || []); render(); } catch (e) { /* shown by the connection pill */ } finally { inFlight = false; } }

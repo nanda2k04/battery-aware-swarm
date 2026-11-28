@@ -33,6 +33,8 @@ RobotEvent = Tuple[str, int, str, Optional[Tuple[float, float]]]
 STALL_WINDOW = 12   # recent moves examined for dithering
 STALL_HOLD = 4.0    # simulated seconds to wait before trying again
 BAY_SLACK = 150.0   # a free bay may be at most this much further (by route) than the nearest one
+WAIT_RADIUS = 45.0  # a taken charger: wait this far from it (clear of the robot charging there)
+WAIT_PATIENCE = 3.0 # simulated seconds of waiting before trying any free bay we can still reach
 
 
 @dataclass
@@ -103,6 +105,7 @@ class RobotModel:
         self._retarget = 0.0                        # seconds until we re-pick a free bay
         self._blocked: dict = {}                    # bay -> seconds we avoid it (couldn't get in)
         self._idle_time = 0.0                       # idle away from base, unassigned
+        self.waiting = 0.0                          # seconds spent waiting for a taken charger
         self.phase = ''                             # WORKING: 'work', 'load' or 'unload'
         self.queued: Optional[TaskSpec] = None      # next task, claimed while busy
         self._eta0 = 0.0
@@ -125,11 +128,11 @@ class RobotModel:
         # Normal arrival: a robot goes right onto its target / charging bay.
         return 2.0
 
-    def _arrived(self, tx: float, ty: float, neighbors: Sequence[Point]) -> bool:
+    def _arrived(self, tx: float, ty: float, neighbors: Sequence[Point], exact: bool = False) -> bool:
         d = distance(self.x, self.y, tx, ty)
         if d <= self.dock_tol:
             return True
-        if d <= self.arrive_tol:                 # spot occupied: settle beside it
+        if d <= self.arrive_tol and not exact:   # spot occupied: settle beside it
             return any(distance(ox, oy, tx, ty) <= self.arrive_tol for ox, oy in neighbors)
         return False
 
@@ -243,9 +246,16 @@ class RobotModel:
             if self._retarget <= 0:
                 self._base_target = self._free_bay(neighbors)
                 self._retarget = 1.0
-            if self._goto(self._base_target[0], self._base_target[1], dt, neighbors):
+            tgt, solo = self._base_target, self.energy.layout.exclusive_bays
+            if solo and self._taken(tgt, neighbors) and distance(self.x, self.y, *tgt) <= WAIT_RADIUS:
+                # One robot per charger: hold short of a taken bay (no motion, no energy) and
+                # look for a free one; after a while accept any free bay we can still reach.
+                self.waiting += dt
+                self._retarget = min(self._retarget, 0.5)
+            elif self._goto(tgt[0], tgt[1], dt, neighbors, exact=solo):
                 self.state = CHARGING
-                self.bay = self._base_target
+                self.bay = tgt
+                self.waiting = 0.0
 
         elif self.state == CHARGING:
             self._charge(dt)
@@ -277,9 +287,14 @@ class RobotModel:
 
     def _start_return(self) -> None:
         self._idle_time = 0.0
+        self.waiting = 0.0
         self._base_target, _ = self.energy.nearest_base(self.x, self.y, self.id)
         self._retarget = 0.0                    # pick a free bay on the next step
         self.state = RETURNING
+
+    @staticmethod
+    def _taken(bay: Point, neighbors: Sequence[Point]) -> bool:
+        return any(distance(ox, oy, *bay) < 12.0 for ox, oy in neighbors)
 
     def _free_bay(self, neighbors: Sequence[Point]) -> Point:
         """Any free bay will do, like a real fleet's chargers, but only one close to the
@@ -298,10 +313,12 @@ class RobotModel:
         per_unit = self.cfg.energy_per_unit * self._expected_drain * self.mission_drain
         spare = (self.battery - self.cfg.safety_floor) / per_unit - near if per_unit > 0 else BAY_SLACK
         slack = min(BAY_SLACK, max(0.0, spare / 2.0))
+        if self.waiting >= WAIT_PATIENCE:          # waited long enough: any free bay in reach
+            slack = max(slack, 0.8 * spare)
 
         def ok(p):
             return (p not in self._blocked and d[p] <= near + slack
-                    and not any(distance(ox, oy, *p) < 12.0 for ox, oy in neighbors))
+                    and not self._taken(p, neighbors))
         cur = self._base_target
         if cur in d and ok(cur):
             return cur
@@ -343,11 +360,12 @@ class RobotModel:
         load = self.cfg.loaded_drain if self.state == CARRYING else 1.0
         self.battery = max(0.0, self.battery - nominal * self.drain_factor * self.mission_drain * load)
 
-    def _goto(self, tx: float, ty: float, dt: float, neighbors: Sequence[Point]) -> bool:
+    def _goto(self, tx: float, ty: float, dt: float, neighbors: Sequence[Point],
+              exact: bool = False) -> bool:
         """Drive to (tx, ty) along the layout's route: straight on the open floor, via
         the aisle ends in the warehouse. The route is recomputed from where we are every
         step, so being pushed aside by another robot never leaves us on a stale path."""
-        if self._arrived(tx, ty, neighbors):
+        if self._arrived(tx, ty, neighbors, exact):
             return True
         wps = self.energy.layout.route((self.x, self.y), (tx, ty))
         skip = max(2.5, 0.5 * self.cfg.speed * dt)     # round corners instead of stopping on them
@@ -357,7 +375,7 @@ class RobotModel:
                                 or distance(self.x, self.y, *wps[1]) <= distance(*wps[0], *wps[1])):
             wps = wps[1:]
         self._drive(wps[0][0], wps[0][1], dt, neighbors, (tx, ty))
-        return self._arrived(tx, ty, neighbors)
+        return self._arrived(tx, ty, neighbors, exact)
 
     def _move(self, tx: float, ty: float, dt: float, neighbors: Sequence[Point]) -> bool:
         """Straight to (tx, ty); True once there."""

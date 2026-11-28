@@ -282,10 +282,14 @@ follows the standard flow *receiving → put-away → storage → picking → pa
   middle cross-aisle gridlocked robots in the aisle leading to it; chargers only at the front were
   worse under saturation; middle + front + back cut charger driving to ~5 % and gave +13 % jobs
   at saturation (430 vs 380) with zero deaths.
-- **Choosing a bay.** A returning robot takes the free bay with the shortest route, keeps it while
-  it stays free, and only detours to a free bay further away (at most 150 units, and at most half
-  the battery it can spare). Otherwise it goes to the nearest bay and charges beside it. Chasing
-  free bays across the floor stranded low robots in the first version.
+- **Choosing a bay — one robot per charger.** A returning robot takes the free bay with the
+  shortest route, keeps it while it stays free, and only detours to a free bay further away (at
+  most 150 units, and at most half the battery it can spare); chasing free bays across the floor
+  stranded low robots in an earlier version. If its bay is taken it waits 45 units short of it
+  (no motion, so no energy) and keeps looking; after 3 s it accepts any free bay it can still
+  reach. It docks only exactly in an empty bay. (Earlier versions let a robot charge *beside* a
+  taken bay, so ~5 % of charging robots shared a charger; now none do, at the same throughput.
+  The open floor keeps the old rule, which its published results assume.)
 - **Where tasks appear** (`Warehouse.random_task`): pick and restock at a forward-pick shelf face;
   scan at a reserve (60 %) or forward shelf; transport is put-away *receiving → shelf* (50 %),
   order *forward shelf → packing* (25 %) or dispatch *packing → shipping* (25 %). Hand-placed
@@ -773,8 +777,9 @@ a normal approximation, not a guarantee.
   bad endings slightly exceeds ε under demanding drain for that reason.
 - **Rare robot losses remain** in demanding runs (about 2 in 10 runs of 18 robots), from the
   reactive planner circling in a crowd — not from the energy estimate.
-- **No charger queue** — warehouse: 24 bays for up to 20 robots (a robot may charge beside a
-  taken bay); open floor: 20 per base.
+- **No real charger queue** — warehouse: 24 bays for up to 20 robots, one robot per bay; a robot
+  finding its bay taken waits nearby or picks another free bay (no first-come ordering). Open
+  floor: 20 bays per base, a robot may charge beside a taken one.
 - **One queued task per robot**, relays split only into equal straight-line legs, and work
   already done on a scan or restock is not kept when a robot gives it back (loads are).
 - **Energy model is linear** in distance; real batteries are non-linear (load, payload, temperature).

@@ -44,6 +44,7 @@ def bay_point(base: Point, robot_id: int) -> Point:
 class OpenFloor:
     """The original layout: open floor, straight lines, round charging pads."""
     name = 'open'
+    exclusive_bays = False   # a robot may charge beside a taken bay (as the published results assume)
 
     def __init__(self, bases: Sequence[Point], width: float = 1000.0, height: float = 600.0):
         self.bases = [tuple(b) for b in bases]
@@ -128,6 +129,7 @@ class Warehouse:
     and its length is the travel distance. Routes are found by trying each aisle in both
     overall directions (no graph search), which is cheap enough to cost every bid."""
     name = 'warehouse'
+    exclusive_bays = True    # one robot per charger: a taken bay means wait or go elsewhere
 
     def __init__(self):
         # Chargers sit where the work is (measured: robots spent ~17 % of their time driving to a

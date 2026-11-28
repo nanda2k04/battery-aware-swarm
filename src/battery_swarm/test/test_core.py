@@ -729,13 +729,18 @@ def test_warehouse_swarm_works_without_deaths_or_touching_racks():
     w = WL.Warehouse()
     worst = [0.0]
 
+    shared = [0]
+
     def check(robots):
         for r in robots.values():
             worst[0] = max(worst[0], w.penetration(r.x, r.y, WH.robot_radius))
+        on_bay = [r.bay for r in robots.values() if r.state == CHARGING or (r.state == IDLE and r._at_base())]
+        shared[0] += len(on_bay) - len(set(on_bay))          # one robot per charger
     stats, alloc = simulate(seconds=300, seed=1, cfg=WH, on_step=check)
     assert stats['dead'] == 0
     assert stats['completed'] > 150
     assert worst[0] < 1e-6
+    assert shared[0] == 0
     rows = sorted({round(b[1]) for b in w.bays})        # back wall, middle and front charger rows
     assert len(rows) == 3 and len(w.bays) >= 20
     assert all(w.penetration(*b, WH.robot_radius) == 0.0 for b in w.bays)
@@ -750,3 +755,21 @@ def test_idle_robot_away_from_a_charger_tops_up_after_two_seconds():
     assert r.state == IDLE
     run(r, 1.0)
     assert r.state == RETURNING
+
+
+def test_a_taken_charger_is_never_shared():
+    w = WL.Warehouse()
+    bay = w.bays[0]                                  # a rack-end charger in the middle cross-aisle
+    parked = RobotModel(1, *bay, WH, BASES)          # sits in it, charging
+    assert parked._at_base()
+    r = RobotModel(2, bay[0] + 70.0, bay[1] + 30.0, WH, BASES, drain_factor=1.0)
+    r.set_battery(20.0)
+    r._start_return()
+    closest = float('inf')
+    for _ in range(300):
+        r.step(0.1, [(parked.x, parked.y)])
+        closest = min(closest, math.hypot(r.x - bay[0], r.y - bay[1]))
+        if r.state == CHARGING:
+            break
+    assert closest > 26.0                            # never squeezed in beside the charging robot
+    assert r.state == CHARGING and r.bay != bay      # charged at another, free bay instead
