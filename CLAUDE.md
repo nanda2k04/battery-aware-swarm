@@ -167,7 +167,10 @@ meaning per visual channel — robot **state = body hue + glyph** (▶ driving, 
 ↩ returning, ⚡ charging, ✕ dead; idle = hollow), **battery = ring length** (neutral ≥35 %, amber
 <35, red <20), **task kind = shape** (● pick, ◆→□ transport, ▲ scan, ✚ restock), **status =
 fill** (outline waiting, filled assigned/next, dashed relay leg), red only for real problems.
-Canvas is DPR-scaled with halo labels; routes only for selected/active work. Robots are drawn
+Canvas is DPR-scaled with halo labels; map **zoom/pan** (`zoom` 1–4, view origin `vx,vy`; pinch,
+⌘/Ctrl+scroll, ± buttons, double-click; drag pans; plain scroll shows a hint instead of hijacking the
+page). Shapes are in map units (grow with zoom), text/line widths use `px()` (constant on screen);
+robot marker outer edge = `robot_radius` 13; routes only for selected/active work. Robots are drawn
 with **snapshot interpolation** (`/swarm_state` 10 Hz with timestamp `ts`, page polls 100 ms and
 renders 250 ms behind) — earlier stutter came from 5 Hz data vs 300 ms polls. KPI tiles with
 sparklines + context, live/stale/disconnected pill, attention-sorted robots table (with learned

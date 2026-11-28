@@ -59,7 +59,9 @@ base image exists for both x86-64 and ARM, and Docker picks the right one automa
 Change the fleet size with `ROBOTS=20 docker compose up`, and the simulation speed
 with `SIM_SPEED=5` (also switchable live from the dashboard: 1x / 3x / 5x; 3x is the default and plenty).
 
-In the dashboard, click a robot or task on the map (or a table row) to select it. Robot state is
+In the dashboard, click a robot or task on the map (or a table row) to select it. Zoom the map
+with the − / + buttons, a pinch, ⌘/Ctrl + scroll or a double-click (100–400 %), and drag to move
+around when zoomed in. Robot state is
 shown by colour + glyph, battery by the ring around each robot, task kind by shape (● pick,
 ◆→□ transport, ▲ scan, ✚ restock); the legend under the map explains all of it. The side panel
 shows the robot's task, progress, ETA, the task it has claimed next, and its learned vs true
