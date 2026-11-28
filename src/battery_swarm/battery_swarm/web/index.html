@@ -57,6 +57,10 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font
 th{color:var(--mute);font-weight:500;font-size:11px;text-transform:uppercase;letter-spacing:.05em;text-align:left;padding:4px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
 td{padding:4px 6px;border-bottom:1px solid #222836;white-space:nowrap}
 .num{text-align:right}
+/* Fixed column widths: a long value (e.g. "Returning to charge") must never widen its column and
+   push the columns after it sideways. Too-long text is cut with an ellipsis instead. */
+table.cols{table-layout:fixed;width:100%;min-width:738px}
+table.cols th,table.cols td{overflow:hidden;text-overflow:ellipsis}
 tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tr.sel{background:#4da3ff22;box-shadow:inset 3px 0 var(--blue)}
 .scroll{max-height:340px;overflow:auto}
 .st{display:inline-flex;align-items:center;gap:6px}
@@ -132,7 +136,7 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tr.sel{backgroun
   </section>
   <section class="card fill"><div class="card-h"><h2>Robots</h2>
    <div class="toggles"><button id="sort-att" class="on">Needs attention first</button><button id="sort-id">By ID</button></div></div>
-   <div class="scroll"><table><thead><tr><th>Robot</th><th>State</th><th class="num">Battery</th><th></th><th>Task</th><th>Progress</th><th class="num">ETA s</th><th class="num" title="learned drain estimate (true hidden value)">Drain &times;</th><th class="num">Done</th></tr></thead><tbody id="robots"></tbody></table></div>
+   <div class="scroll"><table class="cols"><colgroup><col style="width:66px"><col style="width:140px"><col style="width:70px"><col style="width:86px"><col style="width:110px"><col style="width:80px"><col style="width:48px"><col style="width:90px"><col style="width:48px"></colgroup><thead><tr><th>Robot</th><th>State</th><th class="num">Battery</th><th></th><th>Task</th><th>Progress</th><th class="num">ETA s</th><th class="num" title="learned drain estimate (true hidden value)">Drain &times;</th><th class="num">Done</th></tr></thead><tbody id="robots"></tbody></table></div>
   </section>
  </div>
 
