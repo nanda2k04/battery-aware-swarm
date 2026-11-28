@@ -15,7 +15,8 @@ class SwarmConfig:
     safety_floor: float = 5.0         # robot: abort a task if it would end below this
     low_battery_return: float = 35.0  # idle robot below this goes to charge
     resume_charge: float = 80.0       # charging robot rejoins the pool above this
-    idle_charge_after: float = 10.0   # idle away from base this long (s) and below resume_charge -> go charge
+    idle_charge_after: float = 2.0    # idle away from base this long (s) and below resume_charge -> go top up
+                                      # (opportunity charging; was 10 s: robots stood idle in the aisles)
     speed: float = 40.0               # map units / second
     charge_rate: float = 5.0          # battery % / second at a base
     work_duration: float = 2.0        # seconds of work for a task that doesn't state its own

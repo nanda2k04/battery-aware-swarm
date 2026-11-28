@@ -29,6 +29,7 @@ from battery_swarm.core.robot_model import RobotModel, TaskSpec, DEAD, CHARGING,
 from battery_swarm.core.allocator import Allocator, DrainBelief
 from battery_swarm.core.tasks import random_task
 
+OPEN = dict(warehouse_layout=0.0, idle_charge_after=10.0)   # the floor + settings docs/results were measured on
 PROFILES = {
     'default': dict(),
     'demanding': dict(energy_per_unit=0.06, charge_rate=2.0, drain_variance=0.5),
@@ -119,7 +120,7 @@ def main(seeds=range(1, 11)):
             base = None
             for name, ok in POLICIES.items():
                 ok = dict(ok); oracle = ok.pop('oracle', False)
-                rs = [run(SwarmConfig(**{**pk, **ok}), s, rate, oracle=oracle) for s in seeds]
+                rs = [run(SwarmConfig(**{**OPEN, **pk, **ok}), s, rate, oracle=oracle) for s in seeds]
                 if name == 'fixed 20%':
                     base = rs
                 d = ci([a['done'] - b['done'] for a, b in zip(rs, base)]) if base else (float('nan'), 0)

@@ -110,7 +110,7 @@ PYTHONPATH=src/battery_swarm .venv/bin/python -m pytest src/battery_swarm/test
 - Robot: re-checks its remaining mission every tick with its *own* (unknown to
   the allocator) drain rate; aborts below a 5% safety floor.
 - A robot that gave a task back isn't re-offered it until it has gained 10% battery.
-- Idle robots under 35% go charge (or after 10 s idle away from base below 80%);
+- Idle robots under 35% go charge (or after 2 s idle away from base below 80%: opportunity charging);
   they rejoin the pool at 80%.
 - Busy robots may claim one next task; their bid starts where the current task ends, after its ETA.
 - A transport too long for any one robot is split into 2–4 relay legs, each within the risk gate.

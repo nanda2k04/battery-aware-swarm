@@ -127,7 +127,7 @@ All energy numbers are **battery percent**; distances are **map units** (map is 
 | `risk_epsilon`       | 0.01    | Allocator: accepted chance that a mission ends below the safety floor (0 = legacy 20 % rule) |
 | `drain_noise`        | 0.1     | Per-mission random drain change (std-dev of a ×1.0 factor): payload, floor, temperature |
 | `dock_allowance`     | 100     | Map units of manoeuvring the risk rule budgets for getting into a bay at a busy base |
-| `idle_charge_after`  | 10      | Seconds idle away from base (below 80 %) before a robot goes to top up |
+| `idle_charge_after`  | 2       | Seconds idle away from base (below 80 %) before a robot goes to top up (was 10; see §7c) |
 
 ### Mission energy
 
@@ -200,7 +200,7 @@ risk rule ≈ 84 %. ε is a dial: smaller ε = more cautious.
 
 **Idle top-up.** A stricter gate means a robot at, say, 50 % far from base may never be
 offered anything, yet it is above the 35 % return threshold. So an idle robot away from base
-for 10 s below 80 % goes to charge. (A robot reaching its charger at exactly 0 % now charges
+for 2 s below 80 % goes to charge (opportunity charging). (A robot reaching its charger at exactly 0 % now charges
 instead of being marked DEAD.)
 
 ### Two different margins — why?
@@ -309,7 +309,7 @@ until its task is done) and a progress fraction.
 
 | State         | What the robot is doing                                                                  | Eligible for tasks? |
 | ------------- | ---------------------------------------------------------------------------------------- | ------------------- |
-| `IDLE`      | Waiting. At a base it keeps charging to 100 %. Away from base, below 35 % it heads home (or after 10 s unused below 80 %). | Yes |
+| `IDLE`      | Waiting. At a base it keeps charging to 100 %. Away from base, below 35 % it heads home (or after 2 s unused below 80 %). | Yes |
 | `EXECUTING` | Driving to its task                                                                      | No                  |
 | `WORKING`   | Performing the task (2 s)                                                                | No                  |
 | `RETURNING` | Driving to the nearest base                                                              | No                  |
@@ -473,6 +473,21 @@ dashboard shows learned vs true side by side. Closest prior work: Talamali et al
 auction plus online learning with unknown energy.
 
 ---
+
+### Why robots sit idle, and what helped (warehouse floor)
+
+Measured headless (18 robots, 3 seeds × 600 s, 0.5 tasks/s), classifying every robot every 0.5 s:
+54 % working, 29 % charging or driving to a charger, **17 % idle**. Most idle time was robots
+standing in an aisle with too little battery for *any* waiting task (median 48 % vs 86 % needed by
+the cheapest one: the waiting tasks are long put-aways), waiting 10 s before topping up.
+**Opportunity charging** (`idle_charge_after` 10 → 2 s) halves idle time (8.5 %) with slightly more
+jobs and a smaller backlog, and changes nothing under saturation. Four other ideas were tested and
+rejected because throughput dropped: charging to 95 %; letting idle robots bid before busy ones
+(idle 5 %, but idle robots were sent across the floor for work a nearby robot would finish sooner);
+splitting transports into relay legs at 80 %; reserving the fullest robot at a charger for an
+unaffordable task. Lesson: an idle robot is not always lost work. Under saturation robots are idle
+only ~1 % of the time; the ceiling is the ~31 % spent charging or driving to chargers, which sit
+~500 units from the docks.
 
 ## 8. ROS interface reference
 

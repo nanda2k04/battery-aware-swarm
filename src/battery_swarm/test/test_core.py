@@ -16,7 +16,7 @@ def spec_of(t):
 def OpenCfg(**kw):
     """The original open-floor layout: every test below was written for it (straight-line
     distances, three round pads). Warehouse-layout tests are at the end of the file."""
-    return SwarmConfig(**{'warehouse_layout': 0.0, **kw})
+    return SwarmConfig(**{'warehouse_layout': 0.0, 'idle_charge_after': 10.0, **kw})
 
 
 CFG = OpenCfg()
@@ -737,3 +737,14 @@ def test_warehouse_swarm_works_without_deaths_or_touching_racks():
     assert stats['completed'] > 150
     assert worst[0] < 1e-6
     assert all(b[1] < 60 for b in w.bays)              # chargers are only along the back wall
+
+
+def test_idle_robot_away_from_a_charger_tops_up_after_two_seconds():
+    # Opportunity charging: standing idle in an aisle below resume_charge wastes the robot;
+    # after idle_charge_after (2 s) it goes to top up instead (was 10 s: ~8 % of fleet time idle).
+    r = RobotModel(1, 500.0, 380.0, WH, BASES, drain_factor=1.0)
+    r.set_battery(60.0)
+    run(r, 1.5)
+    assert r.state == IDLE
+    run(r, 1.0)
+    assert r.state == RETURNING

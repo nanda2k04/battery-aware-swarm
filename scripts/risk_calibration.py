@@ -17,6 +17,7 @@ from battery_swarm.core.energy import bay_point
 from battery_swarm.core.robot_model import RobotModel, TaskSpec, DEAD
 from battery_swarm.core.tasks import random_task
 
+OPEN = dict(warehouse_layout=0.0, idle_charge_after=10.0)   # the floor + settings docs/results were measured on
 PROFILES = {'default': dict(),
             'demanding': dict(energy_per_unit=0.06, charge_rate=2.0, drain_variance=0.5)}
 EPSILONS = (0.2, 0.1, 0.05, 0.01, 0.001)
@@ -61,7 +62,7 @@ def main(seeds):
         for eps in EPSILONS:
             tot = [0, 0, 0, 0]
             for s in seeds:
-                for i, v in enumerate(run(SwarmConfig(**pk, risk_epsilon=eps), s)):
+                for i, v in enumerate(run(SwarmConfig(**{**OPEN, **pk}, risk_epsilon=eps), s)):
                     tot[i] += v
             acc, ref, bad, dead = tot
             print(f'{pname:10} {eps:8.3f} {acc:9d} {100 * bad / max(acc, 1):9.2f}% '

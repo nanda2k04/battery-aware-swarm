@@ -125,7 +125,8 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
   WORKING(unload)`; a robot that aborts while holding a load **sets it down where it is** and the
   task restarts from there (progress kept); `RETURNING → CHARGING → IDLE` (rejoins at 80 %);
   `DEAD` if stranded (never while `CHARGING`). Idle robots under 35 % go charge; an idle robot
-  away from base for `idle_charge_after` (10 s) below 80 % also goes to top up.
+  away from base for `idle_charge_after` (2 s; was 10) below 80 % also goes to top up (opportunity
+  charging; the open-floor tests and scripts pin 10 s, the value their results were measured with).
 - **Retry guard:** a task remembers the battery at which a robot gave it back; that robot
   is skipped until it gains 10 %. Without this, refusals loop forever (this was a real bug,
   12,000+ handoffs in a stress run; regression test exists).
@@ -224,7 +225,7 @@ Do not claim results the repo doesn't back (see "Verified" below).
 
 Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run the scripts to refresh).
 
-- 54 tests pass (warehouse routing/one-way/snap/zones/swarm; energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
+- 55 tests pass (opportunity charging; warehouse routing/one-way/snap/zones/swarm; energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
   queueing, relays, drain learning, free-bay docking, collision avoidance, headless 18-robot swarm).
 - **Risk gate keeps its promise** (`risk_calibration.py`, 5 seeds x 400 s): share of accepted
   missions ending in a low-battery give-back or death stays near or below ε for ε ≤ 0.05
@@ -251,6 +252,15 @@ Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run
   0 deaths, backlog 11–26 at the end); saturated 1.2 tasks/s ~297 jobs vs ~369 on the open floor,
   more relays (15–29) and give-backs (12–15). Robots never overlap a rack (0 of ~57k samples), stopped
   5.6 % of travel time. Live ROS 60 s: 90 jobs/min wall, 0 deaths, 0 rack contact in 5,130 samples.
+- **Idle robots** (warehouse, headless, 3 seeds × 600 s): at 0.5 tasks/s robots were idle 16.8 % of the
+  time, mostly standing in aisles with too little battery for any waiting task (median 48 % vs 86 %
+  needed by the cheapest waiting task) for the 10 s before topping up. Topping up after 2 s: idle
+  8.5 %, jobs 229 → 234, backlog 38 → 32; no change at saturation (381 jobs), no deaths. Tried and
+  rejected (worse throughput): charge to 95 %, idle robots bid before busy ones (idle 5 % but
+  fewer jobs), relay split at 80 %, reserving a charging robot for an unaffordable task. Fleet time
+  at saturation: ~65 % working, ~31 % charging or driving to a charger (the capacity ceiling:
+  chargers sit ~500 units from the docks). Live ROS 90 s: 85 jobs/min, open tasks steady ~8, idle
+  ~9 % (6 % at a charger with ~1 task waiting = spare capacity at this rate).
 - Live ROS 2 separation after free-bay docking: closest 20.4 units at 3× (contact 26), 3 of ~91k
   pair-samples below 26 in 60 s. (Earlier: 19.9 at 3×, 17.5 at 10×; 24.5 before exact docking.)
   Say "avoids collisions", not "guarantees no contact".
