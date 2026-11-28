@@ -61,6 +61,7 @@ td{padding:4px 6px;border-bottom:1px solid #222836;white-space:nowrap}
    push the columns after it sideways. Too-long text is cut with an ellipsis instead. */
 table.cols{table-layout:fixed;width:100%;min-width:738px}
 table.cols th,table.cols td{overflow:hidden;text-overflow:ellipsis}
+table.cols .bat-h{padding-left:12px}   /* one header over the number + bar, starting where the numbers start */
 table.cols td{height:30px;padding-top:0;padding-bottom:0;line-height:20px}   /* every row the same height */
 tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tr.sel{background:#4da3ff22;box-shadow:inset 3px 0 var(--blue)}
 .scroll{max-height:340px;overflow:auto}
@@ -139,7 +140,7 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tr.sel{backgroun
   </section>
   <section class="card fill"><div class="card-h"><h2>Robots</h2>
    <div class="toggles"><button id="sort-att" class="on">Needs attention first</button><button id="sort-id">By ID</button></div></div>
-   <div class="scroll"><table class="cols"><colgroup><col style="width:66px"><col style="width:140px"><col style="width:70px"><col style="width:86px"><col style="width:110px"><col style="width:80px"><col style="width:48px"><col style="width:90px"><col style="width:48px"></colgroup><thead><tr><th>Robot</th><th>State</th><th class="num">Battery</th><th></th><th>Task</th><th>Progress</th><th class="num">ETA s</th><th class="num" title="learned drain estimate (true hidden value)">Drain &times;</th><th class="num">Done</th></tr></thead><tbody id="robots"></tbody></table></div>
+   <div class="scroll"><table class="cols"><colgroup><col style="width:66px"><col style="width:140px"><col style="width:50px"><col style="width:106px"><col style="width:110px"><col style="width:80px"><col style="width:48px"><col style="width:90px"><col style="width:48px"></colgroup><thead><tr><th>Robot</th><th>State</th><th colspan="2" class="bat-h">Battery</th><th>Task</th><th>Progress</th><th class="num">ETA s</th><th class="num" title="learned drain estimate (true hidden value)">Drain &times;</th><th class="num">Done</th></tr></thead><tbody id="robots"></tbody></table></div>
   </section>
  </div>
 
