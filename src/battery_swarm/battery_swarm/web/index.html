@@ -275,6 +275,12 @@ function plan(){
       (b.bays || []).forEach(p => { g.strokeStyle = 'rgba(214,219,228,0.20)'; g.lineWidth = px(1); g.strokeRect(p.x - 14, p.y - 14, 28, 28);
         g.fillStyle = 'rgba(77,163,255,0.55)'; g.fillRect(p.x - 5, p.y - 19, 10, 3); });      // the charger contact
       return; }
+    if (b.shape === 'spots'){                    // single chargers at the rack ends
+      (b.bays || []).forEach(p => { 
+        g.fillStyle = 'rgba(77,163,255,0.08)'; g.fillRect(p.x - 14, p.y - 14, 28, 28);
+        g.strokeStyle = 'rgba(77,163,255,0.45)'; g.lineWidth = px(1); g.strokeRect(p.x - 14, p.y - 14, 28, 28);
+        g.fillStyle = 'rgba(77,163,255,0.7)'; g.fillRect(p.x - 5, p.y - 16, 10, 3); });   // contact on the rack end
+      return; }
     const rad = Math.max(40, ...(b.bays || []).map(p => Math.hypot(p.x - b.x, p.y - b.y) + 18));
     g.fillStyle = 'rgba(77,163,255,0.06)'; g.beginPath(); g.arc(b.x, b.y, rad, 0, 7); g.fill();
     g.strokeStyle = 'rgba(77,163,255,0.35)'; g.lineWidth = px(1); g.setLineDash([px(4), px(4)]); g.stroke(); g.setLineDash([]);
@@ -284,6 +290,7 @@ function plan(){
     if (z.kind === 'dock') label(z.label, x0 + 8, y0 + 11, 11, '#e8c37a');
     else label(z.label.toUpperCase(), x0 + 2, y0 - 9, 10, '#8f9ab0', 'left', 700); });
   S.bases.forEach(b => { if (b.shape === 'row' && b.rect) label(b.label, b.rect[0] + 4, b.rect[3] + 9, 11, '#9fc9ff');
+    else if (b.shape === 'spots'){ const p = b.bays[0]; label(b.label, p.x - 20, p.y, 10, '#9fc9ff', 'right'); }
     else { const rad = Math.max(40, ...(b.bays || []).map(p => Math.hypot(p.x - b.x, p.y - b.y) + 18));
       label(b.label || 'Base ' + (b.id + 1), b.x, b.y - rad - 9, 11, '#9fc9ff', 'center'); } }); }
 
@@ -503,7 +510,7 @@ function render(){
 /* Where a point is, in words: the warehouse zone or aisle, or the nearest open-floor base. */
 function whereIs(x, y, nb, near){ const L = S.layout, inR = (r, m = 0) => x >= r[0] - m && x <= r[2] + m && y >= r[1] - m && y <= r[3] + m;
   if (!L || L.name !== 'warehouse') return `${nb ? (nb.label || 'Base ' + (nb.id + 1)) : '–'}, ${near.toFixed(0)} units away`;
-  const st = S.bases.find(b => b.rect && inR(b.rect, 6)); if (st) return st.label;
+  const st = S.bases.find(b => b.rect ? inR(b.rect, 6) : (b.bays || []).some(p => Math.hypot(p.x - x, p.y - y) < 18)); if (st) return st.label;
   const z = L.zones.find(z => inR(z.rect)); if (z) return z.kind === 'storage' ? `${z.label}, aisle ${1 + Math.max(0, Math.min(8, Math.round((x - 60) / 110)))}` : z.label;
   return 'Cross-aisle'; }
 

@@ -91,8 +91,9 @@ class OpenFloor:
 # --- the structured warehouse ---------------------------------------------------------------
 
 WALL = 20.0                                   # keep-out strip along the walls
-BLOCK_A = (120.0, 260.0)                      # reserve storage (rack rows), y range
-BLOCK_B = (320.0, 440.0)                      # forward-pick storage, y range
+BLOCK_A = (120.0, 240.0)                      # reserve storage (rack rows), y range
+BLOCK_B = (340.0, 440.0)                      # forward-pick storage, y range (middle cross-aisle
+                                              # 100 tall: room for chargers beside the traffic)
 RACK_W, PITCH, RACKS = 30.0, 110.0, 8         # 8 rack rows per block, 80-wide aisles between
 RACK_X = [100.0 + PITCH * k for k in range(RACKS)]          # left edge of each rack row
 AISLE_X = [60.0 + PITCH * j for j in range(RACKS + 1)]     # centre of each of the 9 aisles
@@ -101,9 +102,9 @@ APRON = 20.0                                  # approach point this far outside 
 # One-way aisles, alternating (as in Kiva-style robot warehouses): +1 southbound, -1 northbound.
 # Two-way aisles jammed at their ends (head-on robots at the doorways).
 AISLE_DIR = [1 if j % 2 == 0 else -1 for j in range(RACKS + 1)]
-DOCK_Y = (505.0, 595.0)
-BAY_Y, BAY_PITCH, BAYS_PER_STATION = 30.0, 36.0, 12
-STATION_X = (34.0, 534.0)                     # left edge of each charging station
+DOCK_Y = (525.0, 595.0)                       # docks (front cross-aisle 85 tall, chargers beside it)
+BAY_Y, BAY_PITCH, BACK_BAYS = 30.0, 36.0, 8    # back-wall charging row
+END_GAP = 14.0                                # rack-end chargers: bay centre this far from the rack end
 
 ZONES = [
     # id, label, purpose, rectangle
@@ -129,12 +130,23 @@ class Warehouse:
     name = 'warehouse'
 
     def __init__(self):
-        self.stations = []
-        for s, x0 in enumerate(STATION_X):
-            bays = [(x0 + BAY_PITCH / 2 + BAY_PITCH * i, BAY_Y) for i in range(BAYS_PER_STATION)]
-            self.stations.append(dict(id=s, label=f'Charging {s + 1}', shape='row',
-                                      rect=(x0, BAY_Y - 24, x0 + BAY_PITCH * BAYS_PER_STATION, BAY_Y + 24),
-                                      x=x0 + BAY_PITCH * BAYS_PER_STATION / 2, y=BAY_Y, bays=bays))
+        # Chargers sit where the work is (measured: robots spent ~17 % of their time driving to a
+        # back-wall-only charger row, ~5 % with this placement; +13 % jobs at saturation):
+        #  - 8 at the rack ends under the reserve block, in the middle cross-aisle,
+        #  - 8 at the rack ends under the forward-pick block, next to the docks,
+        #  - 8 along the back wall.
+        # Rack-end bays sit between aisle mouths, so they never block an aisle.
+        cols = [x + RACK_W / 2 for x in RACK_X]
+        x0 = 500.0 - BAY_PITCH * BACK_BAYS / 2
+        back = [(x0 + BAY_PITCH / 2 + BAY_PITCH * i, BAY_Y) for i in range(BACK_BAYS)]
+        self.stations = [
+            dict(id=0, label='Middle chargers', shape='spots', x=500.0, y=BLOCK_A[1] + END_GAP,
+                 bays=[(x, BLOCK_A[1] + END_GAP) for x in cols]),
+            dict(id=1, label='Front chargers', shape='spots', x=500.0, y=BLOCK_B[1] + END_GAP,
+                 bays=[(x, BLOCK_B[1] + END_GAP) for x in cols]),
+            dict(id=2, label='Back chargers', shape='row', x=500.0, y=BAY_Y,
+                 rect=(x0, BAY_Y - 24, x0 + BAY_PITCH * BACK_BAYS, BAY_Y + 24), bays=back),
+        ]
         self.bays = [b for s in self.stations for b in s['bays']]
         self.bases = [(s['x'], s['y']) for s in self.stations]
         self._bay_cache: Dict[Tuple[int, int], Tuple[Point, float]] = {}
@@ -313,7 +325,7 @@ class Warehouse:
         return self.bays
 
     def start_bay(self, i: int) -> Point:
-        # spread the fleet over both stations: 1st robot left, 2nd right, ...
+        # spread the fleet over the charger rows: robot 1 middle, 2 front, 3 back, 4 middle, ...
         s = self.stations[i % len(self.stations)]['bays']
         return s[(i // len(self.stations)) % len(s)]
 

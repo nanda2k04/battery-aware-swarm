@@ -78,9 +78,12 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
 ## How it works (compressed)
 
 - **Floor (`core/layout.py`, `warehouse_layout` 1 = default).** U-shaped warehouse on 1000×600:
-  2 charging stations × 12 bays along the back wall (y 30), back cross-aisle, reserve rack block
-  (y 120–260), middle cross-aisle, forward-pick block (y 320–440), front cross-aisle, docks
-  receiving / packing / shipping (y 505–595). 8 rack rows per block (30 wide), 9 aisles 80 wide,
+  back cross-aisle with 8 charger bays on the back wall (y 30), reserve rack block (y 120–240),
+  middle cross-aisle (100 tall) with 8 chargers at the rack ends (y 254), forward-pick block
+  (y 340–440), front cross-aisle with 8 chargers at the rack ends (y 454), docks receiving /
+  packing / shipping (y 525–595). 24 bays; robots keep a free bay while it stays free and detour
+  ≤150 units / half their spare battery, else charge beside the nearest (`_free_bay`, `BAY_SLACK`).
+  8 rack rows per block (30 wide), 9 aisles 80 wide,
   **one-way, alternating** (`AISLE_DIR`; two-way jammed at the ends and stranded robots). Routes =
   polylines through aisle ends with 20-unit approach points (`Warehouse.route/_walk`, both overall
   directions tried, cached `dist`). **All travel costs use `EnergyModel.dist` = route length.**
@@ -95,8 +98,8 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
   **tasks have kinds** (`core/tasks.py`): Pick 3 s / 1.5–3 %, Transport pickup→drop-off
   (2 s load + 2 s unload, 2–4 %, travel while loaded ×`loaded_drain` 1.35 from the MiR250
   datasheet), Inventory scan 8 s / 2–4 %, Restock 15 s / 6–10 %; mix 40/35/15/10. Generated
-  points stay ≥130 from base centres (out of the charging pads). Live rate 0.5 tasks/sim-s
-  (≈2/3 of fleet capacity).
+  points stay ≥130 from base centres (open floor). Live rate 0.65 tasks/sim-s (`auto_gen_rate`,
+  ≈85 % of the warehouse fleet's capacity; was 0.5 before the chargers moved next to the work).
 - `mission_energy = travel(robot→pickup) + work + loaded travel(pickup→drop) + travel(end→base)`;
   `travel(d) = d × 0.03 %`.
 - **Allocator** (every 0.2 s). Eligibility is **chance-constrained**
@@ -247,7 +250,7 @@ Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run
     differences are within noise.
   - Battery-unaware loses 10/18 robots (default, saturated) and 18/18 (demanding).
 - Free-bay docking fix: robot deaths in 10 demanding runs 10 → 2 (inner spiral bays were walled in).
-- Smoke test PASS after every change (latest, warehouse: R6 gave back T6, R10 completed it; 18 robots seen).
+- Smoke test PASS after every change (latest, warehouse: R4 gave back T14, R7 completed it; 18 robots seen).
 - **Warehouse layout** (headless, 18 robots, 400 s): normal load 0.5 tasks/s keeps up (175–185 jobs,
   0 deaths, backlog 11–26 at the end); saturated 1.2 tasks/s ~297 jobs vs ~369 on the open floor,
   more relays (15–29) and give-backs (12–15). Robots never overlap a rack (0 of ~57k samples), stopped
@@ -261,10 +264,17 @@ Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run
   at saturation: ~65 % working, ~31 % charging or driving to a charger (the capacity ceiling:
   chargers sit ~500 units from the docks). Live ROS 90 s: 85 jobs/min, open tasks steady ~8, idle
   ~9 % (6 % at a charger with ~1 task waiting = spare capacity at this rate).
+- **Charger placement** (warehouse, headless, 5 seeds × 600 s, same seeds): all 24 bays on the back
+  wall → robots drive to chargers 14–17 % of the time; 380 jobs at 1.2 tasks/s, backlog 33 at 0.5.
+  Middle + front rack-end chargers + 8 back (current): driving to chargers ~5 %, **430 jobs (+13 %)**,
+  backlog 12 at 0.5, 0 deaths, 0 rack contact; relays almost vanish (0.4/run vs 21). Rejected: a
+  16-bay hub in the middle cross-aisle (gridlock in the aisle feeding it, 6 deaths/5 runs), front-only
+  (deaths under saturation). At 0.65 tasks/s: 324 jobs, backlog ~21, idle 13 %. Live ROS 90 s at
+  0.65: 120 jobs/min wall (was 85–90), open tasks 4–21, 0 deaths, robots driving to chargers 6 % (was 16 %).
 - Live ROS 2 separation after free-bay docking: closest 20.4 units at 3× (contact 26), 3 of ~91k
   pair-samples below 26 in 60 s. (Earlier: 19.9 at 3×, 17.5 at 10×; 24.5 before exact docking.)
   Say "avoids collisions", not "guarantees no contact".
-- Live system keeps pace with generation (0.5 tasks/sim-s ≈ 90 jobs/min wall at 3×), backlog bounded.
+- Live system keeps pace with generation (0.65 tasks/sim-s ≈ 120 jobs/min wall at 3×), backlog bounded.
   Earlier capacity measurement (identical 2 s tasks): ≈ 2.8 tasks/s at 3×, ≈ 5/s at 10×.
 - Dashboard motion: `/swarm_state` 10 Hz, snapshots uniform 0.1 s / 12 units at 3×.
 - **Not** verified / don't claim: real hardware, Gazebo, >20 robots, multi-day runs, that ε is a

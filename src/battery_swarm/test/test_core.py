@@ -683,7 +683,7 @@ def test_warehouse_route_around_a_rack_uses_the_one_way_loop():
     a, b = (82.0, 200.0), (148.0, 200.0)       # either side of rack row 1: aisle 1 runs south, aisle 2 north
     pts = w.route(a, b)
     assert pts[0][1] > a[1]                     # leaves going south, not north
-    assert w.dist(a, b) > 200                   # out the south end, across, up the next aisle
+    assert w.dist(a, b) > 150                   # out the south end, across, up the next aisle (straight: 66)
     r = RobotModel(1, *a, WH, BASES, drain_factor=1.0)
     r.assign(TaskSpec(1, b[0], b[1], 1.0))
     done = False
@@ -736,7 +736,9 @@ def test_warehouse_swarm_works_without_deaths_or_touching_racks():
     assert stats['dead'] == 0
     assert stats['completed'] > 150
     assert worst[0] < 1e-6
-    assert all(b[1] < 60 for b in w.bays)              # chargers are only along the back wall
+    rows = sorted({round(b[1]) for b in w.bays})        # back wall, middle and front charger rows
+    assert len(rows) == 3 and len(w.bays) >= 20
+    assert all(w.penetration(*b, WH.robot_radius) == 0.0 for b in w.bays)
 
 
 def test_idle_robot_away_from_a_charger_tops_up_after_two_seconds():

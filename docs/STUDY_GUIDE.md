@@ -236,8 +236,9 @@ What differs is the **task**:
 - `loaded_drain` 1.35 comes from the MiR250 datasheet: 13 h at max payload vs 17.5 h empty on
   the same battery ≈ 1.35× average power. Restock : pick ≈ 5 : 1 (published Kiva-model ratio 6 : 1).
 - Generated task points stay ≥ 130 units from every base centre (outside the charging pads), so
-  work never happens among parked, charging robots. Live generation is 0.5 tasks per simulated
-  second — about two-thirds of the fleet's measured capacity, so the backlog stays bounded.
+  work never happens among parked, charging robots (open floor). Live generation is 0.65 tasks
+  per simulated second — about 85 % of the warehouse fleet's measured capacity, so robots are
+  rarely idle and the backlog stays bounded (it was 0.5 before the chargers moved closer to the work).
 - **Transport energy:** `mission = travel(robot→pickup) + work + 1.35·travel(pickup→drop) +
   travel(drop→nearest base)`. The risk gate covers the whole thing, so a long loaded trip
   automatically needs a bigger margin.
@@ -252,12 +253,12 @@ follows the standard flow *receiving → put-away → storage → picking → pa
 (sources in `REFERENCES.md`, "Warehouse layout").
 
 ```
- y=0    [ Charging 1: 12 bays ]            [ Charging 2: 12 bays ]      back cross-aisle
+ y=0                 [ Back chargers: 8 bays ]                      back cross-aisle
  y=120  | ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |   RESERVE STORAGE (8 rack rows)
- y=260                                                              middle cross-aisle
- y=320  | ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |   FORWARD PICK (8 rack rows)
- y=440                                                              front cross-aisle
- y=505  [ Receiving ]      [ Packing ]       [ Shipping ]           docks (south wall)
+ y=240         c       c       c   ...   (8 chargers at the rack ends)   middle cross-aisle
+ y=340  | ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |#| ↑ |#| ↓ |   FORWARD PICK (8 rack rows)
+ y=440         c       c       c   ...   (8 chargers at the rack ends)   front cross-aisle
+ y=525  [ Receiving ]      [ Packing ]       [ Shipping ]           docks (south wall)
 ```
 
 - **Racks** (`#`) are 30 wide, **aisles** 80 wide (three robot widths: a robot can pass one
@@ -272,15 +273,26 @@ follows the standard flow *receiving → put-away → storage → picking → pa
   ~15 µs), so **every distance in the energy model, bids and ETAs is a route length**
   (`EnergyModel.dist`). Robots recompute their route each step, so being pushed aside never
   leaves them on a stale path, and they skip waypoints they are already past.
-- **Charging stations**: 2 × 12 bays along the back wall, every bay facing the cross-aisle (no
-  bay can be walled in). A robot docks at the free bay with the shortest route.
+- **Chargers where the work is** (24 bays): 8 along the back wall, 8 at the rack ends under the
+  reserve block (middle cross-aisle, widened to 100) and 8 at the rack ends under the forward-pick
+  block, next to the docks (front cross-aisle 85 tall). Rack-end bays sit between aisle mouths,
+  so they never block an aisle. Every bay faces a cross-aisle (none can be walled in). The first
+  version had all 24 along the back wall, ~500 units from the docks: robots spent ~17 % of their
+  time driving to chargers. Measured alternatives (5 seeds × 600 s): a hub of 16 bays in the
+  middle cross-aisle gridlocked robots in the aisle leading to it; chargers only at the front were
+  worse under saturation; middle + front + back cut charger driving to ~5 % and gave +13 % jobs
+  at saturation (430 vs 380) with zero deaths.
+- **Choosing a bay.** A returning robot takes the free bay with the shortest route, keeps it while
+  it stays free, and only detours to a free bay further away (at most 150 units, and at most half
+  the battery it can spare). Otherwise it goes to the nearest bay and charges beside it. Chasing
+  free bays across the floor stranded low robots in the first version.
 - **Where tasks appear** (`Warehouse.random_task`): pick and restock at a forward-pick shelf face;
   scan at a reserve (60 %) or forward shelf; transport is put-away *receiving → shelf* (50 %),
   order *forward shelf → packing* (25 %) or dispatch *packing → shipping* (25 %). Hand-placed
   points are moved out of racks to the nearest face (`snap`).
-- **Cost of realism**: routes are longer than straight lines. At the live rate (0.5 tasks/s) the
-  fleet keeps up; under saturation it completes ~12 % fewer jobs than the open floor, and long
-  put-aways are more often split into relay legs.
+- **Capacity**: about 0.75 tasks/s for 18 robots (430 jobs in 500 s at saturation, more than the
+  open floor's ~370 despite longer routes). At 0.65 tasks/s the backlog stays ~20 and robots are
+  idle ~13 % of the time; at 0.5 the fleet is idle ~36 % (it simply runs out of work).
 - `LAYOUT=open docker compose up` (ROS parameter `warehouse_layout = 0`) gives the original open
   floor with three round pads. All results in §12 were measured on that floor.
 
@@ -486,8 +498,10 @@ rejected because throughput dropped: charging to 95 %; letting idle robots bid b
 (idle 5 %, but idle robots were sent across the floor for work a nearby robot would finish sooner);
 splitting transports into relay legs at 80 %; reserving the fullest robot at a charger for an
 unaffordable task. Lesson: an idle robot is not always lost work. Under saturation robots are idle
-only ~1 % of the time; the ceiling is the ~31 % spent charging or driving to chargers, which sit
-~500 units from the docks.
+only ~1 % of the time; the ceiling was the ~31 % spent charging or driving to chargers, which sat
+~500 units from the docks. Moving chargers next to the work (§5c) cut driving to chargers from
+~14–17 % to ~5 %: +13 % jobs at saturation, and at 0.5 tasks/s the backlog fell from 33 to 12. With
+that capacity the live task rate was raised to 0.65 tasks/s (robots idle ~13 %, backlog ~20).
 
 ## 8. ROS interface reference
 
@@ -759,7 +773,8 @@ a normal approximation, not a guarantee.
   bad endings slightly exceeds ε under demanding drain for that reason.
 - **Rare robot losses remain** in demanding runs (about 2 in 10 runs of 18 robots), from the
   reactive planner circling in a crowd — not from the energy estimate.
-- **No charger queue** — warehouse: 24 bays for up to 20 robots; open floor: 20 per base.
+- **No charger queue** — warehouse: 24 bays for up to 20 robots (a robot may charge beside a
+  taken bay); open floor: 20 per base.
 - **One queued task per robot**, relays split only into equal straight-line legs, and work
   already done on a scan or restock is not kept when a robot gives it back (loads are).
 - **Energy model is linear** in distance; real batteries are non-linear (load, payload, temperature).

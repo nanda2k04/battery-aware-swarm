@@ -24,7 +24,7 @@ class AllocatorNode(Node):
     def __init__(self):
         super().__init__('allocator_node')
         self.declare_parameter('auto_gen', True)
-        self.declare_parameter('auto_gen_rate', 0.5)  # tasks per simulated second (~2/3 of fleet capacity)
+        self.declare_parameter('auto_gen_rate', 0.65)  # tasks per simulated second (warehouse: ~85 % of fleet capacity)
         self.declare_parameter('default_work_cost', 4.0)
         cfg, bases = load_config(self)
         self.cfg = cfg

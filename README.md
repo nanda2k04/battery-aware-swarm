@@ -5,8 +5,8 @@ identical; tasks are not — **pick**, **transport** (pickup → drop-off, carry
 **inventory scan** and **restock**, each with its own duration and energy.
 
 The default floor is a **structured warehouse**: receiving, packing and shipping docks along one
-wall, reserve and forward-pick rack blocks with one-way aisles, and two charging stations along the
-back wall. Tasks appear where that work happens, and robots drive along the aisles (racks are
+wall, reserve and forward-pick rack blocks with one-way aisles, and chargers placed next to the
+work (at the rack ends by the docks and mid-floor, plus a row on the back wall). Tasks appear where that work happens, and robots drive along the aisles (racks are
 solid). `LAYOUT=open` gives the original open floor.
 
 Before a robot takes a task the whole mission is costed: travel to the task + its work + the

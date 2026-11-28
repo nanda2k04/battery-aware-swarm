@@ -43,7 +43,7 @@ def generate_launch_description():
         DeclareLaunchArgument('robots', default_value='18'),
         DeclareLaunchArgument('port', default_value='8080'),
         DeclareLaunchArgument('auto_gen', default_value='true'),
-        DeclareLaunchArgument('auto_gen_rate', default_value='0.5'),
+        DeclareLaunchArgument('auto_gen_rate', default_value='0.65'),
         DeclareLaunchArgument('sim_speed', default_value='3.0'),
         DeclareLaunchArgument('layout', default_value='warehouse'),     # or 'open' (the original floor)
         OpaqueFunction(function=_build),

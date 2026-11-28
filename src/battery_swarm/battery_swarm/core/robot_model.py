@@ -32,6 +32,7 @@ RobotEvent = Tuple[str, int, str, Optional[Tuple[float, float]]]
 
 STALL_WINDOW = 12   # recent moves examined for dithering
 STALL_HOLD = 4.0    # simulated seconds to wait before trying again
+BAY_SLACK = 150.0   # a free bay may be at most this much further (by route) than the nearest one
 
 
 @dataclass
@@ -281,19 +282,31 @@ class RobotModel:
         self.state = RETURNING
 
     def _free_bay(self, neighbors: Sequence[Point]) -> Point:
-        """Any free bay will do, like a real fleet's chargers: the free bay closest to
-        us by route (open floor: at the nearest base; warehouse: at either charging
-        station). A bay is taken if a robot sits on it; bays we recently failed to get
-        into are skipped. Inner bays walled in by robots charging around them are
-        thereby avoided."""
-        best, best_d = None, float('inf')
-        for p in self.energy.layout.bay_candidates(self.x, self.y):
-            if p in self._blocked or any(distance(ox, oy, *p) < 12.0 for ox, oy in neighbors):
-                continue
-            d = self.energy.dist(self.x, self.y, *p)
-            if d < best_d:
-                best, best_d = p, d
-        return best or self.energy.nearest_base(self.x, self.y, self.id)[0]
+        """Any free bay will do, like a real fleet's chargers, but only one close to the
+        nearest bay by route (open floor: at the nearest base; warehouse: any station).
+        A bay is taken if a robot sits on it; bays we recently failed to get into are
+        skipped, so inner bays walled in by charging robots are avoided. We keep our
+        current bay while it stays free: re-picking every second sent low robots chasing
+        bays across the floor until they ran out. If nothing near is free, we head for
+        the nearest bay and charge beside it."""
+        bays = self.energy.layout.bay_candidates(self.x, self.y)
+        d = {p: self.energy.dist(self.x, self.y, *p) for p in bays}
+        near = min(d.values())
+        # How far out of our way we may go for a free bay: at most half of what the battery
+        # has left beyond reaching the nearest one. A low robot goes to the nearest bay and
+        # charges beside it if it is taken (detouring to a free one stranded robots).
+        per_unit = self.cfg.energy_per_unit * self._expected_drain * self.mission_drain
+        spare = (self.battery - self.cfg.safety_floor) / per_unit - near if per_unit > 0 else BAY_SLACK
+        slack = min(BAY_SLACK, max(0.0, spare / 2.0))
+
+        def ok(p):
+            return (p not in self._blocked and d[p] <= near + slack
+                    and not any(distance(ox, oy, *p) < 12.0 for ox, oy in neighbors))
+        cur = self._base_target
+        if cur in d and ok(cur):
+            return cur
+        free = [p for p in bays if ok(p)]
+        return min(free or bays, key=d.get)
 
     def _die(self, events: List[RobotEvent]) -> List[RobotEvent]:
         self.battery = 0.0
