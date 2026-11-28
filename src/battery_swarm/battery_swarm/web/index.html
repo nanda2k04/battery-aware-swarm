@@ -61,15 +61,18 @@ td{padding:4px 6px;border-bottom:1px solid #222836;white-space:nowrap}
    push the columns after it sideways. Too-long text is cut with an ellipsis instead. */
 table.cols{table-layout:fixed;width:100%;min-width:738px}
 table.cols th,table.cols td{overflow:hidden;text-overflow:ellipsis}
+table.cols td{height:30px;padding-top:0;padding-bottom:0;line-height:20px}   /* every row the same height */
 tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tr.sel{background:#4da3ff22;box-shadow:inset 3px 0 var(--blue)}
 .scroll{max-height:340px;overflow:auto}
 .st{display:inline-flex;align-items:center;gap:6px}
-.dot{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;font-size:10px;color:#0b0e14;font-weight:700;flex:none}
+.dot{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;font-size:10px;line-height:1;overflow:hidden;vertical-align:middle;color:#0b0e14;font-weight:700;flex:none;font-variant-emoji:text}
 .bb{position:relative;width:74px;height:8px;background:#2a3140;border-radius:4px;display:inline-block;vertical-align:middle}
 .bb i{position:absolute;left:0;top:0;bottom:0;border-radius:4px}
 .bb b{position:absolute;top:-2px;bottom:-2px;width:1px;background:var(--mute)}
 .pb{width:56px;height:6px;background:#2a3140;border-radius:3px;display:inline-block;vertical-align:middle;overflow:hidden}.pb i{display:block;height:100%;background:var(--blue)}
-.k-glyph{display:inline-block;width:14px;text-align:center;color:var(--neutral)}
+/* Task-kind symbols come from a fallback font that is taller than the text; a fixed box keeps them
+   from making their row taller. */
+.k-glyph{display:inline-block;width:14px;height:16px;line-height:16px;font-size:12px;overflow:hidden;vertical-align:middle;text-align:center;color:var(--neutral);font-variant-emoji:text}
 /* Every row is exactly one 22px line: nothing inside may change its height, and numbers that
    change sit in fixed-width slots so the text and bars after them never slide sideways. */
 #detail{display:grid;grid-template-columns:86px minmax(0,1fr);grid-auto-rows:22px;column-gap:14px;row-gap:2px;font-size:13px;align-items:stretch;font-variant-numeric:tabular-nums}
