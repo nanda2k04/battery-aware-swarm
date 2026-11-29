@@ -10,12 +10,13 @@ from std_msgs.msg import Float64
 from swarm_interfaces.msg import (
     BatteryOverride, RobotState, TaskAssignment, TaskCompleted, TaskReleased)
 
+from .core.broadcast import Broadcaster
 from .core.config import clamp_speed
 from .core.robot_model import RobotModel, TaskSpec
 from .ros_params import load_config
 
 STEP_PERIOD = 0.1
-STATE_PERIOD = 0.05  # 20 Hz so neighbours can avoid us at high sim speed
+STATE_PERIOD = 0.05  # how often we check whether a broadcast is due (core/broadcast.py)
 MAX_EXTRAPOLATION = 3.0  # simulated seconds
 NEIGHBOR_TIMEOUT = 5.0   # wall seconds without a broadcast: that robot is gone (not an obstacle)
 
@@ -43,6 +44,7 @@ class RobotNode(Node):
         self.state_pub = self.create_publisher(RobotState, '/robot_states', 10)
         self.done_pub = self.create_publisher(TaskCompleted, '/task_completed', 10)
         self.released_pub = self.create_publisher(TaskReleased, '/task_released', 10)
+        self.broadcast = Broadcaster()
         self.neighbors = {}  # id -> (x, y, vx, vy, wall time received)
         self.create_subscription(RobotState, '/robot_states', self._on_neighbor, 50)
         self.create_subscription(TaskAssignment, '/task_assignment', self._on_assignment, 10)
@@ -112,6 +114,9 @@ class RobotNode(Node):
 
     def _publish_state(self):
         v = self.model.view()
+        moving = bool(self.model.vx or self.model.vy)
+        if not self.broadcast.due(time.monotonic(), v, moving):
+            return
         self.state_pub.publish(RobotState(
             id=v.id, x=float(v.x), y=float(v.y), battery=float(v.battery), state=v.state,
             workload=v.workload, current_task_id=v.current_task_id, is_active=v.is_active,

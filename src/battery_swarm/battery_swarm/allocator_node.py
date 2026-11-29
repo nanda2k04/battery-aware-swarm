@@ -64,10 +64,10 @@ class AllocatorNode(Node):
 
     def _on_robot(self, m: RobotState):
         self.true_drain[m.id] = m.true_drain
-        self.last_seen[m.id] = time.monotonic()
+        now = self.last_seen[m.id] = time.monotonic()
         self.alloc.update_robot(RobotView(
             m.id, m.x, m.y, m.battery, m.state, m.workload, m.current_task_id,
-            m.carrying, m.eta, m.progress, m.task_kind, m.queued_task_id))
+            m.carrying, m.eta, m.progress, m.task_kind, m.queued_task_id), now)
 
     def _on_done(self, m: TaskCompleted):
         self.alloc.on_completed(m.robot_id, m.task_id)

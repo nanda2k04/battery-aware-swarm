@@ -3,6 +3,7 @@ import random
 
 from battery_swarm.core.allocator import Allocator, ASSIGNED, COMPLETED, DrainBelief, INFEASIBLE, LOST_AFTER, PENDING
 from battery_swarm.core import layout as WL
+from battery_swarm.core.broadcast import Broadcaster
 from battery_swarm.core.config import SwarmConfig
 from battery_swarm.core.energy import EnergyModel
 from battery_swarm.core.robot_model import (
@@ -840,8 +841,10 @@ def test_task_a_robot_never_received_is_auctioned_again():
     idle = _robot(1, 500.0, 290.0, 100.0)
     a.update_robot(idle.view())
     a.plan()                                           # the assignment message is lost
-    for _ in range(LOST_AFTER + 1):
-        a.update_robot(idle.view())
+    a.update_robot(idle.view(), now=10.0)
+    a.update_robot(idle.view(), now=10.0 + LOST_AFTER)
+    assert t.status == ASSIGNED                        # not given up on too early
+    a.update_robot(idle.view(), now=10.1 + LOST_AFTER)
     assert t.status == PENDING and t.assigned_to == -1
     assert [x.task.id for x in a.plan()[0]] == [t.id]
 
@@ -869,3 +872,20 @@ def test_floor_plan_sent_to_the_dashboard_has_what_the_page_draws():
     d = W.describe()
     assert set(d) == {'zones', 'racks', 'stations', 'blocks', 'aisles'}
     assert [(b['x'], b['y']) for s in d['stations'] for b in s['bays']] == W.bays
+
+
+# --- message traffic ---------------------------------------------------------
+
+def test_moving_robots_broadcast_often_still_ones_rarely_and_changes_at_once():
+    def sent(view, moving, seconds=10.0):
+        b = Broadcaster()
+        return sum(b.due(i * 0.05, view, moving) for i in range(int(seconds / 0.05)))
+    parked = RobotView(1, 0, 0, 90.0, IDLE)
+    driving = RobotView(1, 0, 0, 90.0, EXECUTING, current_task_id=4)
+    assert sent(parked, False) == 20                   # 2 Hz
+    assert sent(driving, True) == 200                  # 20 Hz
+    b = Broadcaster()
+    assert b.due(0.0, parked, False) and not b.due(0.05, parked, False)
+    assert b.due(0.10, driving, False)            # got a task
+    assert b.due(0.15, driving, True)             # started moving
+    assert b.due(0.20, driving, False)            # stopped

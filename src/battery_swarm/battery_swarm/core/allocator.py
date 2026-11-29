@@ -27,9 +27,9 @@ ASSIGNED = 'Assigned'
 COMPLETED = 'Completed'
 INFEASIBLE = 'Infeasible'
 
-# A task we gave a robot that its broadcasts don't list for this many in a row (3 s at
-# 20 Hz) is lost -- the message or the robot's report of it -- and is auctioned again.
-LOST_AFTER = 60
+# A task we gave a robot that its broadcasts haven't listed for this many seconds is lost
+# -- the message or the robot's report of it -- and is auctioned again.
+LOST_AFTER = 3.0
 
 # (kind, robot_id, task_id, text)
 AllocEvent = Tuple[str, int, int, str]
@@ -100,7 +100,7 @@ class Allocator:
         self.beliefs: Dict[int, DrainBelief] = {}
         self._mission_start: Dict[int, Tuple[int, float, float, float]] = {}  # rid -> (task, battery, x, y)
         self.relay_count = 0             # transports split into relay legs
-        # robot -> {task: [broadcasts in a row without it, has it ever been listed]}
+        # robot -> {task: [missing from its broadcasts since, has it ever been listed]}
         self._given: Dict[int, Dict[int, list]] = {}
 
     # -- inputs ---------------------------------------------------------
@@ -128,7 +128,8 @@ class Allocator:
         self.tasks[t.id] = t
         return t
 
-    def update_robot(self, view: RobotView) -> None:
+    def update_robot(self, view: RobotView, now: float = 0.0) -> None:
+        """A robot's broadcast, received at `now` (seconds on any steady clock)."""
         start = self._mission_start.get(view.id)
         if view.current_task_id != -1 and (start is None or start[0] != view.current_task_id):
             # a mission starts: remember where and with how much battery, to learn the drain
@@ -137,9 +138,9 @@ class Allocator:
         t = self.tasks.get(view.current_task_id)
         if t is not None and t.status == QUEUED and t.assigned_to == view.id:
             t.status = ASSIGNED                  # the robot has started its queued task
-        self._reconcile(view)
+        self._reconcile(view, now)
 
-    def _reconcile(self, view: RobotView) -> None:
+    def _reconcile(self, view: RobotView, now: float) -> None:
         """Compare what we gave this robot with what it says it has. Until a new assignment
         shows up, keep treating the robot as having it (its broadcast was sent before the
         assignment arrived; believing it handed the same robot several tasks). A task that
@@ -150,10 +151,10 @@ class Allocator:
             if t.assigned_to != view.id or t.status not in (ASSIGNED, QUEUED):
                 del given[tid]                   # finished, given back, or re-assigned
             elif tid in (view.current_task_id, view.queued_task_id):
-                rec[0], rec[1] = 0, True
+                rec[0], rec[1] = None, True
             else:
-                rec[0] += 1
-                if rec[0] > LOST_AFTER:
+                rec[0] = now if rec[0] is None else rec[0]
+                if now - rec[0] > LOST_AFTER:
                     del given[tid]
                     t.status, t.assigned_to = PENDING, -1
                 elif not rec[1]:
@@ -369,7 +370,7 @@ class Allocator:
             task.est_energy = best_need
             task.deferred = False
             assignments.append(Assignment(best.id, task))
-            self._given.setdefault(best.id, {})[task.id] = [0, False]
+            self._given.setdefault(best.id, {})[task.id] = [None, False]
             if best in idle:
                 idle.remove(best)
                 best.state = EXECUTING
