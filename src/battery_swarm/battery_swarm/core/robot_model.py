@@ -178,6 +178,16 @@ class RobotModel:
         if self.state == DEAD and self.battery > 0:
             self.state = IDLE
 
+    def recover(self, neighbors: Sequence[Point] = ()) -> bool:
+        """A worker picked this dead robot up and put it in the closest free charger."""
+        free = [b for b in self.energy.layout.bays if not self._taken(b, neighbors)]
+        if self.state != DEAD or not free:
+            return False
+        self.bay = min(free, key=lambda b: distance(self.x, self.y, *b))
+        self.x, self.y = self.bay
+        self.state, self._bay_target, self._hold = CHARGING, None, 0.0
+        return True
+
     def assign(self, task: TaskSpec) -> List[RobotEvent]:
         """Take a task, unless this robot's own estimate says it can't finish it.
         While busy, a robot may hold one task to start next (`queue_ahead`): it then

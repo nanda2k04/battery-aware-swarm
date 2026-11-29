@@ -5,7 +5,7 @@ import time
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from std_msgs.msg import Float64
+from std_msgs.msg import Float64, Int32
 
 from swarm_interfaces.msg import (
     BatteryOverride, RobotState, TaskAssignment, TaskCompleted, TaskReleased)
@@ -49,6 +49,7 @@ class RobotNode(Node):
         self.create_subscription(RobotState, '/robot_states', self._on_neighbor, 50)
         self.create_subscription(TaskAssignment, '/task_assignment', self._on_assignment, 10)
         self.create_subscription(BatteryOverride, '/set_battery', self._on_battery, 10)
+        self.create_subscription(Int32, '/robot_pickup', self._on_pickup, 10)
 
         self.time_scale = 1.0
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -88,6 +89,10 @@ class RobotNode(Node):
         if msg.robot_id == self.robot_id:
             self.model.set_battery(msg.battery)
             self.get_logger().info(f'battery forced to {msg.battery:.0f}%')
+
+    def _on_pickup(self, msg: Int32):
+        if msg.data == self.robot_id and self.model.recover(self._neighbor_positions(0.0)):
+            self.get_logger().info('picked up by a worker, now charging')
 
     def _on_speed(self, msg: Float64):
         self.time_scale = clamp_speed(msg.data)

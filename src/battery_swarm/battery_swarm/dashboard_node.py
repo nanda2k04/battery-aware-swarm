@@ -4,6 +4,7 @@ GET  /              the page
 GET  /api/state     swarm snapshot + recent events + task-kind catalogue + short history
 POST /api/task      {x, y, priority, work_cost?, kind?, dx?, dy?}   (transport needs dx, dy)
 POST /api/battery   {robot_id, battery}   (force a robot's battery, for demos/tests)
+POST /api/pickup    {robot_id}        (a worker picked up a dead robot)
 POST /api/autogen   {enabled}
 POST /api/speed     {speed}           (simulation time multiplier)
 """
@@ -18,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from std_msgs.msg import Float64
+from std_msgs.msg import Float64, Int32
 from std_srvs.srv import SetBool
 
 from battery_swarm.core.config import SwarmConfig, clamp_speed
@@ -60,6 +61,7 @@ class DashboardNode(Node):
 
         self.create_subscription(SwarmState, '/swarm_state', self._on_state, 5)
         self.create_subscription(SwarmEvent, '/swarm_events', self._on_event, 50)
+        self.pickup_pub = self.create_publisher(Int32, '/robot_pickup', 10)
         self.battery_pub = self.create_publisher(BatteryOverride, '/set_battery', 10)
         self.add_task_cli = self.create_client(AddTask, 'add_task')
         self.autogen_cli = self.create_client(SetBool, 'set_auto_gen')
@@ -172,6 +174,10 @@ class DashboardNode(Node):
         self.battery_pub.publish(BatteryOverride(robot_id=int(robot_id), battery=float(battery)))
         return {'ok': True}
 
+    def pickup(self, robot_id):
+        self.pickup_pub.publish(Int32(data=int(robot_id)))
+        return {'ok': True}
+
 
 def make_handler(node: DashboardNode):
     page = _html()
@@ -206,6 +212,8 @@ def make_handler(node: DashboardNode):
                                         body.get('dx'), body.get('dy'))
                 elif self.path == '/api/battery':
                     out = node.set_battery(body['robot_id'], body['battery'])
+                elif self.path == '/api/pickup':
+                    out = node.pickup(body['robot_id'])
                 elif self.path == '/api/speed':
                     out = node.set_speed(body['speed'])
                 elif self.path == '/api/autogen':

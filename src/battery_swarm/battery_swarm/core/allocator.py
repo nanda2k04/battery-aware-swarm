@@ -174,9 +174,9 @@ class Allocator:
             else:
                 self.jobs_completed += 1
 
-    def drop_robot(self, robot_id: int) -> None:
+    def drop_robot(self, robot_id: int) -> Optional[RobotView]:
         """A robot stopped responding: forget it and auction its tasks again (a load it
-        was carrying starts from where it was last seen)."""
+        was carrying starts from where it was last seen). Returns its last known view."""
         r = self.robots.pop(robot_id, None)
         self._given.pop(robot_id, None)
         self._mission_start.pop(robot_id, None)
@@ -186,6 +186,7 @@ class Allocator:
                     t.x, t.y = self.energy.layout.snap(r.x, r.y)
                     t.relocated += 1
                 t.status, t.assigned_to = PENDING, -1
+        return r
 
     # -- online drain learning ---------------------------------------------
 

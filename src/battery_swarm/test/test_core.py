@@ -889,3 +889,17 @@ def test_moving_robots_broadcast_often_still_ones_rarely_and_changes_at_once():
     assert b.due(0.10, driving, False)            # got a task
     assert b.due(0.15, driving, True)             # started moving
     assert b.due(0.20, driving, False)            # stopped
+
+
+# --- a worker collects a dead robot --------------------------------------------
+
+def test_picked_up_robot_charges_in_a_free_bay_and_works_again():
+    r = _robot(1, 856.0, 235.0, 0.0)
+    r.step(0.1)
+    assert r.state == DEAD
+    nearest = min(W.bays, key=lambda b: math.dist(b, (r.x, r.y)))
+    assert r.recover([nearest]) and r.bay in W.bays and r.bay != nearest    # that one is taken
+    assert (r.x, r.y) == r.bay and r.state == CHARGING
+    run(r, 20)
+    assert r.state == IDLE and r.assign(TaskSpec(1, 850.0, 300.0, 1.0)) == []
+    assert not r.recover()                             # only dead robots are collected

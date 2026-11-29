@@ -14,7 +14,7 @@ from swarm_interfaces.srv import AddTask
 from std_srvs.srv import SetBool
 
 from .core.allocator import Allocator, COMPLETED
-from .core.robot_model import RobotView
+from .core.robot_model import DEAD, RobotView
 from .core.tasks import kind_of
 from .core.config import clamp_speed
 from .ros_params import load_config
@@ -65,6 +65,9 @@ class AllocatorNode(Node):
     def _on_robot(self, m: RobotState):
         self.true_drain[m.id] = m.true_drain
         now = self.last_seen[m.id] = time.monotonic()
+        before = self.alloc.robots.get(m.id)
+        if m.state == DEAD and (before is None or before.state != DEAD):
+            self._event('pickup', m.id, -1, f'R{m.id} is out of battery at ({m.x:.0f}, {m.y:.0f}): needs pickup')
         self.alloc.update_robot(RobotView(
             m.id, m.x, m.y, m.battery, m.state, m.workload, m.current_task_id,
             m.carrying, m.eta, m.progress, m.task_kind, m.queued_task_id), now)
@@ -120,8 +123,9 @@ class AllocatorNode(Node):
         now = time.monotonic()
         for rid in [rid for rid, t in self.last_seen.items() if now - t > ROBOT_TIMEOUT]:
             del self.last_seen[rid]
-            self.alloc.drop_robot(rid)
-            self._event('handoff', rid, -1, f'R{rid} stopped responding: its tasks are auctioned again')
+            r = self.alloc.drop_robot(rid)
+            where = f' (last seen at ({r.x:.0f}, {r.y:.0f}))' if r else ''
+            self._event('pickup', rid, -1, f'R{rid} stopped responding{where}: its tasks are auctioned again')
 
     def _tick(self):
         self._drop_silent_robots()
