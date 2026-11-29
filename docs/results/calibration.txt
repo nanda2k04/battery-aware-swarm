@@ -1,11 +1,13 @@
+Measured on the warehouse floor at commit 0eef8a4 (2026-11-29).
+warehouse floor, 18 robots, 400 s, saturated load, seeds=3
 profile     epsilon  accepted  bad end %  refused %  lost
-default       0.200      1963      1.07%     25.90%   0.0
-default       0.100      1947      1.23%     14.46%   0.0
-default       0.050      1952      0.92%      7.14%   0.0
-default       0.010      1986      0.50%      0.45%   0.0
-default       0.001      2005      0.25%      0.05%   0.0
-demanding     0.200      1486      2.36%     21.83%   0.2
-demanding     0.100      1483      1.08%      8.06%   0.0
-demanding     0.050      1527      1.18%      2.61%   0.0
-demanding     0.010      1533      0.26%      0.00%   0.0
-demanding     0.001      1552      0.00%      0.00%   0.4
+default       0.200      1063      3.20%     45.23%   0.0
+default       0.100      1078      2.04%     30.63%   0.0
+default       0.050      1079      2.04%     19.24%   0.0
+default       0.010      1101      1.82%      6.54%   0.0
+default       0.001      1100      1.55%      0.18%   0.0
+demanding     0.200       757      5.42%     21.39%   2.7
+demanding     0.100       832      3.85%     12.33%   0.7
+demanding     0.050       812      2.59%      2.64%   0.7
+demanding     0.010       829      2.17%      0.60%   0.0
+demanding     0.001       861      2.21%      0.00%   0.3

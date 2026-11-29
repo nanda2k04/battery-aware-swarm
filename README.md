@@ -10,7 +10,7 @@ work (at the rack ends by the docks and mid-floor, plus a row on the back wall).
 solid).
 
 Before a robot takes a task the whole mission is costed: travel to the task + its work + the
-loaded carry + the trip back to a charger. A robot is admitted only if the chance it ends that
+loaded carry + the trip back to a charger. A robot is admitted only if the modelled chance it ends that
 mission below a 5 % safety floor is at most 1 % (**risk-bounded gate**), using a drain estimate
 the allocator **learns online for each robot**. A robot that discovers mid-task that it won't make
 it gives the task back (setting down any load it carries) and the task is re-auctioned. Busy robots
@@ -27,13 +27,13 @@ into **planned relay legs**.
 | `src/battery_swarm/test`                    | Unit tests + headless 18-robot scenarios                                           |
 | `scripts/smoke_test.py`                     | End-to-end handoff check against a running swarm                                   |
 | `scripts/compare_policies.py`               | Headless ablation (2 loads × 2 drain profiles, 95 % CIs)                          |
-| `scripts/risk_calibration.py`               | Checks the risk gate keeps its promise (bad-ending rate vs ε)                     |
+| `scripts/risk_calibration.py`               | Checks whether the risk gate keeps its promise (bad ends vs ε)                   |
 | `CLAUDE.md`                                 | Briefing for Claude Code sessions (architecture, commands, gotchas)                |
 | `docs/STUDY_GUIDE.md`                       | Detailed explanation of the design, maths, ROS interface and dashboard             |
 | `docs/REFERENCES.md`                        | The 7 papers the project builds on                                                 |
-| `docs/presentation/`                        | Presentation deck (22 slides, speaker notes) and the script that builds it         |
+| `docs/presentation/`                        | Presentation deck (23 slides, speaker notes) and the script that builds it         |
 | `docs/paper/`                               | IEEE-format paper (.tex + .pdf)                                                    |
-| `docs/results/`                             | Raw results of the policy comparison and risk calibration (earlier open-floor version) |
+| `docs/results/`                             | Raw results of the policy comparison and risk calibration |
 
 ## Run (Docker, works on macOS and Linux)
 
@@ -109,6 +109,7 @@ PYTHONPATH=src/battery_swarm .venv/bin/python -m pytest src/battery_swarm/test
 - Robot: re-checks its remaining mission every tick with its *own* (unknown to
   the allocator) drain rate; aborts below a 5% safety floor.
 - A robot that gave a task back isn't re-offered it until it has gained 10% battery.
+- A robot that dies raises an alert; the worker collects it and presses **Picked up** on the dashboard.
 - Idle robots park in a free charger, never in a walkway; under 35% (or 2 s idle below 80%) they go charge;
   they rejoin the pool at 80%.
 - Busy robots may claim one next task; their bid starts where the current task ends, after its ETA.

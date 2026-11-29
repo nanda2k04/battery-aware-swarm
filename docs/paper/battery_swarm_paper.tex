@@ -28,19 +28,21 @@ against this with a fixed battery reserve, which is too cautious for short missi
 and too thin for long ones, because the error in an energy estimate grows with the
 mission. We build an 18-robot warehouse swarm as real ROS~2 Humble nodes with four
 task kinds (pick, pickup-to-drop-off transport, inventory scan, restock) and admit a
-robot to a task only if the probability that it ends the mission, including the trip
+robot to a task only if the modelled probability that it ends the mission, including the trip
 back to a charger, below a 5\% floor is at most $\varepsilon=1\%$. The allocator does
 not know any robot's true drain; it learns a per-robot estimate online with a
 conjugate Bayesian update, and each robot privately re-checks and gives a task back
 before its point of no return, setting down any load so another robot can carry it on.
 Busy robots may claim their next task by bidding with their finish time, and
 transports too long for any robot are split into planned relay legs. In a seeded
-ablation (10 runs of 400\,s per arm, 95\% confidence intervals) the risk-bounded gate
-cut give-backs from 211 to 0.6 per run under demanding drain while completing
-$21\pm8$ more jobs than a fixed 20\% reserve, finish-time bidding raised saturated
-throughput by 27\%, and the measured rate of missions ending badly stayed at or below
-$\varepsilon$ for $\varepsilon\le0.05$. All decision logic sits in a ROS-free core
-verified by 49 automated tests, and a live dashboard shows the fleet.
+ablation on a warehouse floor with one-way aisles (5 runs of 400\,s per arm, 95\%
+confidence intervals) the risk-bounded gate cut give-backs from 194 to 14 per run under
+demanding drain while completing $54\pm9$ more jobs than a fixed 20\% reserve, and
+finish-time bidding raised saturated throughput by 27\% over the gate alone. A
+calibration test shows the limit of the approach: the measured rate of missions ending
+badly stayed below $\varepsilon$ for $\varepsilon\ge0.05$, but was about 2\% at the
+default $\varepsilon=1\%$. All decision logic sits in a ROS-free core
+verified by 69 automated tests, and a live dashboard shows the fleet.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -109,31 +111,38 @@ the \texttt{add\_task} service. Fig.~\ref{fig:arch} shows the processes and topi
 \node[box, fill=blue!10, minimum width=19mm, right=17mm of rob] (alloc) {allocator\_node\\(auctioneer)};
 \node[box, fill=orange!14, minimum width=17mm, below=10mm of alloc] (dash) {dashboard\_node\\HTTP :8080};
 \node[box, fill=gray!10, minimum width=12mm, left=9mm of dash] (web) {browser};
-\draw[->] ([yshift=2.5mm]rob.east) -- node[lab, above]{/robot\_states 20\,Hz} ([yshift=2.5mm]alloc.west);
+\draw[->] ([yshift=2.5mm]rob.east) -- node[lab, above]{/robot\_states} ([yshift=2.5mm]alloc.west);
 \draw[<-] ([yshift=-2.5mm]rob.east) -- node[lab, below]{/task\_assignment} ([yshift=-2.5mm]alloc.west);
 \draw[->] (rob.north) -- ++(0,4mm) -| node[lab, above, pos=0.25]{/task\_completed, /task\_released} (alloc.north);
 \draw[->] (rob.north west) ++(2mm,0) -- ++(0,4mm) -- ++(-5mm,0) -- ++(0,-9.5mm)
       node[lab, left, pos=0.5]{neighbour\\states} -- ++(3mm,0);
 \draw[->] ([xshift=-2mm]alloc.south) -- node[lab, left]{/swarm\_state 10\,Hz\\/swarm\_events} ([xshift=-2mm]dash.north);
 \draw[<-] ([xshift=3mm]alloc.south) -- node[lab, right]{add\_task\\set\_auto\_gen} ([xshift=3mm]dash.north);
-\draw[->] (dash.south) -- ++(0,-3mm) -| node[lab, below, pos=0.25]{/set\_battery, /sim\_speed (latched)} (rob.south);
+\draw[->] (dash.south) -- ++(0,-3mm) -| node[lab, below, pos=0.25]{/set\_battery, /sim\_speed, /robot\_pickup} (rob.south);
 \draw[<->] (web) -- node[lab, above]{JSON} (dash);
 \end{tikzpicture}
 \caption{ROS~2 process graph. Every robot is a separate process publishing its state
-at 20\,Hz; robots subscribe to each other's states for collision avoidance. The
+(20\,Hz moving, 2\,Hz still); robots subscribe to each other's states for collision avoidance. The
 allocator owns all task records and is the only node that assigns. The dashboard serves
 a web page and relays user commands.}
 \label{fig:arch}
 \end{figure}
 
-The world is a $1000\times600$ warehouse map with $K=3$ charging bases at
-$(100,300)$, $(500,300)$ and $(900,300)$, each with 20 charging bays. Battery is in
+The world is a $1000\times600$ U-shaped warehouse: receiving, packing and shipping docks
+on one wall, two blocks of eight rack rows (reserve and forward-pick storage), and nine
+aisles per block that are one-way and alternate in direction. Racks are solid. $K=24$
+chargers stand at the rack ends and on the back wall, one robot each. Robots drive along
+the aisles, so every distance $d(\cdot,\cdot)$ below is a route length. Battery is in
 percent, distance in map units and time in simulated seconds; a latched
-\texttt{/sim\_speed} topic scales time. With $N$ robots the state traffic is
+\texttt{/sim\_speed} topic scales time. A robot broadcasts at 20\,Hz while moving, at
+2\,Hz while parked, charging or working, and at once on any change. With $N$ robots, a
+fraction $\rho$ of them moving, the state traffic is
 \begin{equation}
-M_{\mathrm{state}} = 20N \ \text{messages/s},
+M_{\mathrm{state}} = (20\rho + 2(1-\rho))\,N \ \text{messages/s},
 \label{eq:msgs}
 \end{equation}
+each delivered to all other robots. Measured with $N=18$ this cut traffic from 360 to
+207 messages/s and total CPU use from 346\% to 207\% against 20\,Hz from every robot;
 and one auction round costs $O(T\cdot N)$ bid evaluations for $T$ pending tasks.
 
 \emph{Task model.} Robots are identical, as in most warehouse fleets, where drive
@@ -143,8 +152,9 @@ constraint that blurs the battery question. Tasks are what differ
 (Table~\ref{tab:kinds}). A transport has a pickup and a drop-off; travel while loaded
 costs $\lambda=1.35$ times the empty rate, the whole-robot power ratio implied by the
 MiR250 data sheet (13\,h at maximum payload versus 17.5\,h empty).
-Generated task points stay outside the charging pads, and the live system generates
-0.5 tasks per simulated second, about two thirds of fleet capacity.
+Picks and restocks appear at forward-pick shelves, scans mostly in reserve storage, and
+transports are put-away, order-to-packing or dispatch. The live system generates 0.65
+tasks per simulated second, about 85\% of fleet capacity.
 
 \begin{table}[t]
 \caption{Task kinds (robots are type-agnostic). $^{*}$Plus loaded travel at $1.35\times$.}
@@ -178,7 +188,8 @@ E_{r,t} = \tau\big(d(p_r,p_t)\big) + w_t + \lambda\,\tau\big(d(p_t,q_t)\big)
 where $e_t$ is where the task ends ($q_t$ for a transport, else $p_t$) and $b$ the
 nearest charger. The return leg is the key term: a robot that can reach a task but
 not get home is exactly the robot not to send. For a robot at $(100,300)$ and a pick at
-$(400,100)$ with $w_t=5\%$: $10.82+5.00+6.71=22.52\%$.
+$(400,100)$ with $w_t=5\%$: the route of 462.7 units and the 70.7 units
+to a charger give $13.88+5.00+2.12=21.00\%$.
 
 \subsection{Risk-Bounded Eligibility Gate}
 
@@ -198,7 +209,7 @@ A robot with battery $B_r$ is eligible only if
 \label{eq:chance}
 \end{equation}
 with floor $f=5\%$ and $\varepsilon=0.01$. With a normal approximation and a docking
-allowance $L=100$ units for manoeuvring into a bay at a busy base this is
+allowance $L=100$ units for manoeuvring into a charger this is
 \begin{equation}
 B_r - \big(E_{r,t}+\tau(L)\big)\,(\mu_r + z\,\sigma_r) \ \ge\ f,
 \qquad z=\Phi^{-1}(1-\varepsilon).
@@ -254,9 +265,12 @@ B_r - \gamma\,\delta_r R < f .
 An abort publishes \texttt{TaskReleased}; the task returns to \emph{pending} and is
 re-auctioned. A robot that aborts while holding a load \emph{sets it down where it
 is}; the task's pickup moves there, so the next robot only carries it the rest of the
-way (pickup and delivery with transfers). Abort is safe by the triangle inequality:
-going from the current position straight to a base never costs more than going via
-the task.
+way (pickup and delivery with transfers). Going straight to a charger normally
+costs no more than going via the task, so an aborting robot can usually still reach one;
+one-way aisles can break this, which the floor $f$ has to absorb. A robot silent for
+5\,s is dropped and its work re-auctioned, as is any assignment a robot does not confirm
+within 3\,s. A dead robot raises an alert; once a worker confirms having collected it, it
+continues from a free charger.
 
 \begin{figure}[t]
 \centering
@@ -279,15 +293,15 @@ the task.
 \draw[->] (work.east) -- ++(4mm,0) |- node[lab, above, pos=0.75]{done (or start the queued task)} ([yshift=17mm]idle.north) -- (idle.north);
 \draw[->] (exec) -- node[lab, right]{abort} (ret);
 \draw[->] (work.south) -- node[lab, right, pos=0.3]{abort} (ret.north east);
-\draw[->] (idle.south) ++(2mm,0) -- node[lab, above right, pos=0.5, xshift=-1mm]{$B{<}35\%$ or\\idle 10\,s} (ret.west);
-\draw[->] (ret) -- node[lab, below]{free bay} (chg);
+\draw[->] (idle.south) ++(2mm,0) -- node[lab, above right, pos=0.5, xshift=-1mm]{$B{<}35\%$ or\\idle 2\,s} (ret.west);
+\draw[->] (ret) -- node[lab, below]{free charger} (chg);
 \draw[->] (chg.north) ++(-2mm,0) -- node[lab, left]{$B{\ge}80\%$} ([xshift=-4mm]idle.south);
 \draw[->, dashed] (ret) -- node[lab, below]{$B{=}0$} (dead);
 \end{tikzpicture}
 \caption{Robot state machine. A transport goes WORKING (load) $\to$ CARRYING $\to$
 WORKING (unload). Abort releases the task (and any queued one); a carried load is set
-down in place. Idle robots below 35\% (or unused for 10\,s away from base below 80\%)
-return to the nearest free charging bay and rejoin at 80\%.}
+down in place. Idle robots below 35\% (or unused for 2\,s below 80\%) go to a
+free charger and rejoin at 80\%; other idle robots park in one, never in an aisle.}
 \label{fig:fsm}
 \end{figure}
 
@@ -300,8 +314,8 @@ and $r$ is skipped for that task until $B_r \ge B^{\mathrm{ref}}_r + 10\%$.
 \subsection{Planned Relays}
 
 Under demanding drain some long transports fail \eqref{eq:gate} even for a fully
-charged robot starting at the best base, so the gate alone would never serve them. The allocator then splits the route into $n\in\{2,3,4\}$ equal legs, with
-relay points pushed out of the charging pads, and accepts the smallest $n$ for which
+charged robot starting at the best charger, so the gate alone would never serve them. The allocator then splits the route into $n\in\{2,3,4\}$ equal legs, with
+relay points kept out of aisles and chargers, and accepts the smallest $n$ for which
 every leg passes the gate for a full robot. Leg $k{+}1$ is \emph{blocked} until leg $k$
 has delivered the load to its relay point, and the job counts as completed once, when
 its last leg finishes. Relaying with recharges is known \cite{calvo2025}; here the
@@ -319,12 +333,14 @@ J(\theta)= -\cos\theta + 2\,\Delta C + 0.002|\theta| + 0.8\big(1-\cos(\psi-\psi_
 rejecting any heading that moves closer than $1.3\times26$ units to another robot; a
 robot that dithers holds for 4\,s. This is a sampling-based reactive scheme in the
 spirit of the dynamic window approach; reciprocal velocity-obstacle methods such as
-ORCA are the principled alternative. Each base has 20 bays on a sunflower spiral,
-$b_n = b + 24\sqrt{n-0.5}\,(\cos n\varphi,\sin n\varphi)$, $\varphi=137.5^\circ$,
-34 units apart. Passing between two parked robots needs 52 units, so inner bays are
-walled in once outer ones fill; robots that docked at a fixed own bay circled the pad
-until their battery ran out. A returning robot therefore docks at the \emph{nearest
-free} bay, re-chosen every second and whenever it is stuck.
+ORCA are the principled alternative. Racks are treated as solid, and a robot recomputes
+its aisle route every step. A robot charges or parks at the nearest free charger its
+battery can reach; only if none is in reach does it wait beside a taken one, whose robot
+gives way once charged. Idle robots also park in chargers: in one live run two idle
+robots, left where their last tasks ended, sealed a one-way aisle so loads were carried
+in, abandoned and re-auctioned again and again (981 give-backs in that run). Charger placement matters: moving the 24
+chargers from the back wall to the work cut the time spent driving to them from
+14--17\% to 5\% and gave 13\% more jobs at saturation.
 
 \subsection{Dashboard}
 
@@ -342,7 +358,7 @@ a filtered event log and an add-task form.
 
 The swarm runs in Docker on \texttt{ros:humble-ros-base} (ARM64) on one laptop.
 Policy comparisons use the same core headless so that seeds, tasks, drain factors and
-per-mission noise are identical across arms. Each arm averages 10 seeds of 400\,s with
+per-mission noise are identical across arms. Each arm averages 5 seeds of 400\,s with
 18 robots at two loads: \emph{saturated} (1.2 tasks/s, beyond capacity; measures
 throughput) and \emph{normal} (0.5 tasks/s; measures responsiveness). Service time is
 measured from task creation to completion after a 50\,s warm-up; differences are paired
@@ -353,7 +369,7 @@ per seed with 95\% confidence intervals.
 Table~\ref{tab:ablation} adds one mechanism at a time to the fixed-reserve baseline.
 
 \begin{table}[t]
-\caption{Ablation (10 seeds $\times$ 400\,s, 18 robots; $\Delta$ = paired
+\caption{Ablation (5 seeds $\times$ 400\,s, 18 robots, warehouse floor; $\Delta$ = paired
 difference in jobs vs.\ fixed 20\%, 95\% CI).}
 \label{tab:ablation}
 \centering
@@ -363,20 +379,21 @@ difference in jobs vs.\ fixed 20\%, 95\% CI).}
 \toprule
 Load / drain & Policy & Jobs & $\Delta$ & Handoffs & p90 s\\
 \midrule
-Sat. / default & fixed 20\%            & 294 & --          & 21.8 & 75\\
-               & risk gate             & 304 & $+10\pm5$   & 3.0  & 72\\
-               & + finish-time bids    & 375 & $+81\pm4$   & 9.2  & 62\\
-               & + drain learning      & 374 & $+80\pm6$   & 5.9  & 64\\
-               & oracle drains         & 368 & $+74\pm7$   & 5.3  & 67\\
-               & fixed + same extras   & 340 & $+46\pm5$   & 198  & 79\\
+Sat. / default & fixed 20\%            & 248 & --           & 51  & 113\\
+               & risk gate             & 260 & $+12\pm17$   & 4.6 & 99\\
+               & + finish-time bids    & 331 & $+83\pm14$   & 18  & 91\\
+               & + drain learning      & 334 & $+86\pm18$   & 27  & 92\\
+               & oracle drains         & 330 & $+82\pm11$   & 12  & 95\\
+               & fixed + same extras   & 294 & $+46\pm25$   & 346 & 100\\
+               & battery-unaware       & 100 & $-149\pm34$  & 14  & 84\\
 \midrule
-Sat. / demand. & fixed 20\%            & 263 & --          & 211  & 93\\
-               & risk gate             & 284 & $+21\pm8$   & 0.6  & 65\\
-               & full system           & 252 & $-12\pm10$  & 2.1  & 115\\
+Sat. / demand. & fixed 20\%            & 201 & --           & 194 & 130\\
+               & risk gate             & 255 & $+54\pm9$    & 14  & 119\\
+               & full system           & 239 & $+38\pm16$   & 7.2 & 131\\
 \midrule
-Normal / dem.  & fixed 20\%            & 165 & --          & 237  & 26\\
-               & risk gate             & 141 & $-25\pm3$   & 0.0  & 17\\
-               & full system           & 158 & $-7\pm4$    & 1.4  & 71\\
+Normal / dem.  & fixed 20\%            & 147 & --           & 180 & 44\\
+               & risk gate             & 148 & $+2\pm10$    & 2.0 & 26\\
+               & full system           & 148 & $+1\pm11$    & 5.0 & 71\\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -389,49 +406,47 @@ Normal / dem.  & fixed 20\%            & 165 & --          & 237  & 26\\
   ybar, bar width=10pt,
   symbolic x coords={fixed 20\%,risk gate,+ finish-time,+ learning,oracle},
   xtick=data, x tick label style={font=\scriptsize},
-  ymin=0, ymax=420, ylabel={Jobs completed}, ylabel style={font=\scriptsize},
+  ymin=0, ymax=380, ylabel={Jobs completed}, ylabel style={font=\scriptsize},
   tick label style={font=\scriptsize},
   nodes near coords, nodes near coords style={font=\tiny},
   enlarge x limits=0.14,
   axis y line*=left, axis x line*=bottom]
-\addplot[fill=blue!35] coordinates {(fixed 20\%,294) (risk gate,304)
-  (+ finish-time,375) (+ learning,374) (oracle,368)};
+\addplot[fill=blue!35] coordinates {(fixed 20\%,248) (risk gate,260)
+  (+ finish-time,331) (+ learning,334) (oracle,330)};
 \end{axis}
 \end{tikzpicture}
 \caption{Jobs completed per 400\,s run at saturated load, default drain. Handoffs per
-run: 21.8, 3.0, 9.2, 5.9 and 5.3.}
+run: 51, 4.6, 18, 27 and 12.}
 \label{fig:ablation}
 \end{figure}
 
-\emph{Inference:} the gate is the core result. It almost eliminates give-backs
-(22$\to$3 and 211$\to$0.6), never loses more robots than the fixed rule, and at
-saturation completes 3.5\% (default) and 8\% (demanding) more jobs with shorter tail
-service times, because it stops approving long missions a robot will abandon while
-letting short ones go to lower-battery robots. Finish-time bids give the largest single
-gain, $+27\%$: a nearly free robot beside a task beats calling an idle one from across
-the map. The legacy gate given the same extra gains only $+16\%$ and needs 198 handoffs.
+\emph{Inference:} the gate's clearest effect is on give-backs (51$\to$4.6 and
+194$\to$14): it stops approving long missions a robot will abandon. At demanding drain it
+also completes 27\% more jobs and loses 0.2 instead of 1.2 robots per run; at default
+drain its gain in jobs ($+12\pm17$) is within noise. Finish-time bids give the largest
+single gain at default drain, 260$\to$331 jobs ($+27\%$): a nearly free robot beside a
+task beats calling an idle one from across the map. The legacy gate given the same extras
+reaches 294 jobs with 346 give-backs. The battery-unaware baseline loses 15.8 of 18
+robots at default drain and 17.4 at demanding drain.
 
-Drain learning converges (estimates within a few percent of the hidden value after
-5--8 missions) and matches an allocator told the true drains, cutting handoffs by about
-a third, but it does not change throughput at these settings: knowing each robot's
-drain exactly is not the bottleneck here.
+Drain learning makes no measurable difference here, in jobs or give-backs, and neither
+does an allocator told the true drains: knowing each robot's drain is not the bottleneck
+at these settings.
 
-Planned relays are a trade-off. Without them the gate leaves long transports under
-demanding drain undone, which is what the risk gate's apparent $-25$ jobs at normal
-load reflects. Relays serve every job, but each leg repeats loading and unloading, so
-fewer jobs fit in the time. The fixed rule completes slightly more jobs under demanding
-drain, but only through about 240 give-backs per run: robots run nearly flat, drop the
-load part-way and another robot carries on.
+Planned relays are a trade-off. They let long transports be served under demanding drain
+(109 splits per saturated run), but each leg repeats loading and unloading, so the full
+system completes fewer jobs than the gate alone (239 against 255) and its tail service
+time at normal load is longer (71 against 26\,s).
 
 \subsection{Does the Gate Keep Its Promise?}
 
-For each $\varepsilon$ we ran 5 seeds and counted, over all missions robots accepted,
+For each $\varepsilon$ we ran 3 seeds and counted, over all missions robots accepted,
 those that ended in a low-battery give-back or a dead robot, an upper bound on real
 violations since robots abort before reaching the floor (Table~\ref{tab:calib}).
 
 \begin{table}[t]
 \caption{Measured share of accepted missions ending badly vs.\ $\varepsilon$
-(5 seeds $\times$ 400\,s, saturated load).}
+(3 seeds $\times$ 400\,s, saturated load).}
 \label{tab:calib}
 \centering
 \footnotesize
@@ -439,63 +454,65 @@ violations since robots abort before reaching the floor (Table~\ref{tab:calib}).
 \toprule
 $\varepsilon$ & Default & Demanding & Robot refusals (default)\\
 \midrule
-0.20  & 1.07\% & 2.36\% & 25.9\%\\
-0.10  & 1.23\% & 1.08\% & 14.5\%\\
-0.05  & 0.92\% & 1.18\% & 7.1\%\\
-0.01  & 0.50\% & 0.26\% & 0.45\%\\
-0.001 & 0.25\% & 0.00\% & 0.05\%\\
+0.20  & 3.20\% & 5.42\% & 45.2\%\\
+0.10  & 2.04\% & 3.85\% & 30.6\%\\
+0.05  & 2.04\% & 2.59\% & 19.2\%\\
+0.01  & 1.82\% & 2.17\% & 6.5\%\\
+0.001 & 1.55\% & 2.21\% & 0.2\%\\
 \bottomrule
 \end{tabular}
 \end{table}
 
-From $\varepsilon=0.05$ down the measured rate stays at or below $\varepsilon$; at loose
-settings the robot-side abort holds it near 1--2\%. The refusal column shows the
-plan-versus-execution gap closing: a loose gate approves missions the robot then
-refuses, while at $\varepsilon\le0.01$ allocator and robots agree almost always.
+For $\varepsilon\ge0.05$ the measured rate stays below $\varepsilon$, but at the default
+$\varepsilon=0.01$ it is 1.8\% and 2.2\%, above the promise. Tightening to 0.001 hardly
+helps, which suggests the rest is not drain uncertainty but costs the model leaves out,
+such as queues and detours in the aisles; we have not measured that cause. On an earlier
+version of the simulation without racks or aisles the same test gave 0.5\%. The refusal
+column shows the plan-versus-execution gap closing as the gate tightens.
 
 \subsection{End-to-End Handoff, Separation and Live Operation}
 
 A scripted test launches the full ROS~2 system, forces a working robot's battery to
 8\%, and requires that robot to release its task and a \emph{different} robot to
-complete it. It passed after every change; in the latest run robot~16 gave back task~6
-and robot~3 completed it, with all 18 robot nodes observed. A probe node that
+complete it. It passed after every change; in the latest run robot~11 gave back task~22
+and robot~6 completed it, with all 18 robot nodes observed. A probe node that
 dead-reckons all robots to a common instant every 0.1\,s measured a closest approach of
-20.4 units at $3\times$ speed against a contact distance of 26, with 3 of about 91{,}000
-pair-samples below contact in 60\,s, all near the charging pads; we therefore claim
+18.0 units at $3\times$ speed against a contact distance of 26, with 13 of about 69{,}000
+pair-samples below contact in 45\,s; we therefore claim
 that the planner \emph{avoids} collisions, not that it guarantees no contact. The live
-system kept pace with task generation (about 90 jobs per minute of wall time at
-$3\times$) with a bounded backlog. Free-bay docking reduced robot losses in ten
-demanding headless runs from 10 to 2.
+system kept pace with task generation (about 110 jobs per minute of wall time at
+$3\times$) with a bounded backlog; with generation switched off, every task finished and
+all 18 robots parked within 39\,s.
 
 \subsection{Verification and Limitations}
 
-The ROS-free core is covered by 49 automated tests: energy (return and loaded legs),
+The ROS-free core is covered by 69 automated tests: energy (return and loaded legs),
 task kinds and the transport cycle, set-down and carry-on, robot behaviour, allocator
 behaviour and the retry guard, the risk gate, finish-time bids, relays, drain learning,
-free-bay docking, collision avoidance and full 18-robot runs. The model is a
-simulation: battery is linear, the map has no shelves or aisles, chargers are
-unlimited, relays use equal straight-line legs, $\varepsilon$ is a per-mission model
-probability under a normal approximation, and rare losses (about 2 in 10 demanding
-runs) remain from the reactive planner circling in a crowd.
+warehouse routing, charger choice and parking, lost and late messages, collision
+avoidance and full 18-robot runs. The model is a simulation: battery is linear, relays
+use equal route shares, $\varepsilon$ is a per-mission model probability under a normal
+approximation and is exceeded at 1\% as shown above, robots wait rather than reroute, so
+a dead robot can block an aisle until it is collected, and runs are short (400\,s).
 
 \section{Conclusion}
 
 We built and evaluated an 18-robot battery-aware warehouse swarm on ROS~2 in which a
 robot is admitted to a task only when its probability of ending the mission below a
-5\% floor, including the trip to a charger, is at most 1\%, using a drain estimate
-learned per robot. The gate almost eliminated give-backs and raised saturated
-throughput over a fixed reserve, its measured failure rate stayed at or below
-$\varepsilon$ for $\varepsilon\le0.05$, and finish-time bids added 27\% more jobs.
-Learning matched an oracle but did not raise throughput, and planned relays traded
-throughput for serving every job; we report both plainly.
+5\% floor, including the trip to a charger, is modelled as at most 1\%, using a drain estimate
+learned per robot. The gate removed most give-backs and, under demanding drain, raised
+throughput by 27\% over a fixed reserve; finish-time bids added 27\% more jobs at default
+drain. Its measured failure rate stayed below $\varepsilon$ only for $\varepsilon\ge0.05$
+and was about 2\% at $\varepsilon=1\%$. Learning did not change the results, and planned
+relays traded throughput for serving long transports; we report these plainly.
 
 \textbf{Challenges:} the gap between a nominal estimate and a private drain first
 produced an unbounded refuse/re-offer loop; tightening the gate exposed a hidden
-dependence on the old reserve for docking; and a fixed-bay layout trapped robots
-behind charging neighbours until they docked at any free bay.
+dependence on the old reserve for docking; and idle robots parked in one-way aisles
+sealed them until robots were made to park in chargers.
 
-\textbf{Future Work:} finite chargers with queues and expected-wait bids; shelves and
-aisles with a lane graph, with travel energy taken from path length; a non-linear
+\textbf{Future Work:} chargers with queues and expected-wait bids; aisle congestion in
+the risk gate; rerouting around a blocked aisle; a non-linear
 charging curve; smarter relay points (at chargers rather than equal legs); and
 deployment on physical robots or Gazebo with Nav2.
 

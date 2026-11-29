@@ -8,6 +8,7 @@ upper bound on the real violation rate, because robots abort *before* reaching t
 Missions that robots refused up front (robot-side check) are reported separately.
 Run: PYTHONPATH=src/battery_swarm python3 scripts/risk_calibration.py [seeds]
 """
+import multiprocessing
 import random
 import sys
 
@@ -55,18 +56,23 @@ def run(cfg, seed, seconds=400, n=18, dt=0.1, rate=1.2):
     return accepted, refused, bad, sum(r.state == DEAD for r in robots.values())
 
 
+def _job(args):
+    profile, eps, seed = args
+    return run(SwarmConfig(**PROFILES[profile], risk_epsilon=eps), seed)
+
+
 def main(seeds):
+    jobs = [(p, e, s) for p in PROFILES for e in EPSILONS for s in seeds]
+    with multiprocessing.Pool() as pool:
+        results = dict(zip(jobs, pool.map(_job, jobs, chunksize=1)))
+    print(f'warehouse floor, 18 robots, 400 s, saturated load, seeds={len(seeds)}')
     print(f'{"profile":10} {"epsilon":>8} {"accepted":>9} {"bad end %":>10} {"refused %":>10} {"lost":>5}')
-    for pname, pk in PROFILES.items():
-        for eps in EPSILONS:
-            tot = [0, 0, 0, 0]
-            for s in seeds:
-                for i, v in enumerate(run(SwarmConfig(**pk, risk_epsilon=eps), s)):
-                    tot[i] += v
-            acc, ref, bad, dead = tot
-            print(f'{pname:10} {eps:8.3f} {acc:9d} {100 * bad / max(acc, 1):9.2f}% '
-                  f'{100 * ref / max(acc + ref, 1):9.2f}% {dead / len(seeds):5.1f}', flush=True)
+    for p in PROFILES:
+        for e in EPSILONS:
+            acc, ref, bad, dead = (sum(v) for v in zip(*(results[p, e, s] for s in seeds)))
+            print(f'{p:10} {e:8.3f} {acc:9d} {100 * bad / max(acc, 1):9.2f}% '
+                  f'{100 * ref / max(acc + ref, 1):9.2f}% {dead / len(seeds):5.1f}')
 
 
 if __name__ == '__main__':
-    main(range(1, 1 + (int(sys.argv[1]) if len(sys.argv) > 1 else 5)))
+    main(range(1, 1 + (int(sys.argv[1]) if len(sys.argv) > 1 else 3)))

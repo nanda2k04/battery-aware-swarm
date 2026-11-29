@@ -52,7 +52,7 @@ and runs everything.
 ## 3. Architecture
 
 ```
-                    /robot_states   (RobotState, 20 Hz each)
+                    /robot_states   (RobotState, 2–20 Hz)  
         ┌──────────────────────────────────────────────┐
         │                                              ▼
 ┌───────────────┐   /task_assignment (TaskAssignment)  ┌──────────────────┐   /swarm_state, /swarm_events   ┌─────────────────┐
@@ -391,7 +391,8 @@ Robots are physical bodies of radius **13 units**, so two robots must stay at le
 **26 units** (2 × radius) apart. This is implemented *decentrally*: each robot decides
 for itself, using only what the others broadcast — the way a real swarm would work.
 
-**Inputs.** Every robot publishes its position **and velocity** at 20 Hz on
+**Inputs.** Every robot publishes its position **and velocity** (20 Hz moving, 2 Hz standing still, at
+once on any change; `core/broadcast.py`) on
 `/robot_states` and subscribes to everyone else's. Because messages arrive late
 (and faster at high sim speed), each receiver **dead-reckons** a neighbour to "now":
 `pos = last_pos + velocity × age × sim_speed` (capped at 3 simulated seconds).
@@ -493,13 +494,14 @@ that capacity the live task rate was raised to 0.65 tasks/s (robots idle ~13 %, 
 
 | Topic                | Type                 | Publisher → Subscriber                        | Rate / when                         |
 | -------------------- | -------------------- | ---------------------------------------------- | ----------------------------------- |
-| `/robot_states`    | `RobotState`       | each robot → allocator                        | 20 Hz                               |
+| `/robot_states`    | `RobotState`       | each robot → allocator                        | 20 Hz moving, 2 Hz still            |
 | `/task_assignment` | `TaskAssignment`   | allocator → robots (filtered by `robot_id`) | on assignment                       |
 | `/task_completed`  | `TaskCompleted`    | robot → allocator                             | on finish                           |
 | `/task_released`   | `TaskReleased`     | robot → allocator                             | on refusal/abort (reason + battery) |
 | `/swarm_state`     | `SwarmState`       | allocator → dashboard                         | 5 Hz                                |
 | `/swarm_events`    | `SwarmEvent`       | allocator → dashboard                         | on auction/deferral/handoff         |
 | `/set_battery`     | `BatteryOverride`  | dashboard → robots                            | on demand (demo/test)               |
+| `/robot_pickup`    | `Int32` (robot id) | dashboard → robots                            | a worker collected a dead robot     |
 | `/sim_speed`       | `std_msgs/Float64` | dashboard → robots, allocator                 | latched (transient-local)           |
 
 ### Services
@@ -651,6 +653,7 @@ kind's typical value. A transport without a drop-off is rejected with a message.
 GET  /api/state      snapshot: ts, robots, tasks, stations (chargers), layout, stats, events, history, kinds, limits
 POST /api/task       {"kind":"transport","x":300,"y":150,"dx":800,"dy":450,"priority":5}
 POST /api/battery    {"robot_id":7,"battery":8}
+POST /api/pickup     {"robot_id":7}      (dead robot collected: continues from a free charger)
 POST /api/autogen    {"enabled":false}
 POST /api/speed      {"speed":10}
 ```
@@ -669,13 +672,9 @@ factor so the load scales with the speed. Default is 3× (`SIM_SPEED` env /
 
 ## 12. Testing — what is proven and how
 
-> The calibration and ablation numbers below (and in the paper and deck) were measured on the earlier open-floor version of the project (code at commit `4cfa0c3`),
-> which has since been removed. The scripts now run on the warehouse; their results have not been
-> regenerated there.
-
 | Layer | How |
 |---|---|
-| Unit + headless (no ROS) | `pytest src/battery_swarm/test` — **67 tests**: late give-backs, silent robots, idle robots leave aisles, charger choice and giving way, lost or doubled assignments, splitting a transport no full robot can take; regressions from a code review (route-distance cache at aisle ends, best-case start cost with one-way aisles, zero drain variance, give-back while carrying, relay points never in an aisle or on a charger, zero work time), one robot per charger; warehouse routes never cross a rack and obey one-way aisles, routing around a rack, hand-placed points moved out of racks, tasks spawn in their zones, 18-robot warehouse run with no deaths or rack contact; energy (return trip, loaded leg), task kinds, transport load→carry→unload, set-down and carry-on, robot (refuse, abort, recharge, idle top-up, charging at 0 %), allocator (skip low battery, defer, infeasible, reassign, no refuse/re-offer loop), risk gate (margin grows with mission, ε ordering, ε = 0 legacy), finish-time queueing (near busy robot beats far idle one; both missions budgeted; abort releases the queued task), relays (legs serviceable, unblock in order, count once), drain learning (hungry vs efficient robot learned; gate changes per robot), collision avoidance, 18-robot swarm runs |
+| Unit + headless (no ROS) | `pytest src/battery_swarm/test` — **69 tests**: message traffic, dead-robot pickup, late give-backs, silent robots, idle robots leave aisles, charger choice and giving way, lost or doubled assignments, splitting a transport no full robot can take; regressions from a code review (route-distance cache at aisle ends, best-case start cost with one-way aisles, zero drain variance, give-back while carrying, relay points never in an aisle or on a charger, zero work time), one robot per charger; warehouse routes never cross a rack and obey one-way aisles, routing around a rack, hand-placed points moved out of racks, tasks spawn in their zones, 18-robot warehouse run with no deaths or rack contact; energy (return trip, loaded leg), task kinds, transport load→carry→unload, set-down and carry-on, robot (refuse, abort, recharge, idle top-up, charging at 0 %), allocator (skip low battery, defer, infeasible, reassign, no refuse/re-offer loop), risk gate (margin grows with mission, ε ordering, ε = 0 legacy), finish-time queueing (near busy robot beats far idle one; both missions budgeted; abort releases the queued task), relays (legs serviceable, unblock in order, count once), drain learning (hungry vs efficient robot learned; gate changes per robot), collision avoidance, 18-robot swarm runs |
 | Does the gate keep its promise? | `scripts/risk_calibration.py` |
 | Which feature helps how much? | `scripts/compare_policies.py` (ablation, 95 % CIs) |
 | End-to-end on real ROS 2 | `scripts/smoke.sh`: force a working robot to 8 %, require it gives the task back and a *different* robot completes it — PASS after every change |
@@ -684,62 +683,57 @@ factor so the load scales with the speed. Default is 3× (`SIM_SPEED` env /
 ### Does the risk gate keep its promise? (`scripts/risk_calibration.py`)
 
 The gate promises: P(a mission ends below the 5 % floor) ≤ ε. Over every mission robots accepted
-(5 seeds × 400 s, saturated load), we count those that ended in a low-battery give-back or a dead
+(3 seeds × 400 s, saturated load), we count those that ended in a low-battery give-back or a dead
 robot — an upper bound on real violations, because robots abort *before* reaching the floor.
 
 | ε | default: bad endings | demanding: bad endings | robot-side refusals (default) |
 |---|---|---|---|
-| 0.20 | 1.07 % | 2.36 % | 25.9 % |
-| 0.10 | 1.23 % | 1.08 % | 14.5 % |
-| 0.05 | 0.92 % | 1.18 % | 7.1 % |
-| 0.01 | 0.50 % | 0.26 % | 0.45 % |
-| 0.001 | 0.25 % | 0.00 % | 0.05 % |
+| 0.20 | 3.20 % | 5.42 % | 45.2 % |
+| 0.10 | 2.04 % | 3.85 % | 30.6 % |
+| 0.05 | 2.04 % | 2.59 % | 19.2 % |
+| 0.01 | 1.82 % | 2.17 % | 6.5 % |
+| 0.001 | 1.55 % | 2.21 % | 0.2 % |
 
-**Reading it.** From ε = 0.05 down, the measured rate stays near or below ε; at loose ε it sits
-around 1–2 % (the robot-side abort is the backstop that keeps it there). The refusals column is
-the interesting one: a loose gate approves missions the robot then refuses (the plan-vs-execution
-gap); at ε ≤ 0.01 the allocator and the robots agree almost always.
+**Reading it.** The promise is kept at ε ≥ 0.05. **At the default ε = 1 % it is not:** 1.8 % and
+2.2 % measured. Tightening ε further hardly helps, so the rest is probably not drain uncertainty
+but costs the model leaves out (queues and detours in the aisles); that cause has not been
+measured. Before the warehouse floor the same test gave 0.5 %. The refusals column shows the
+plan-vs-execution gap: a loose gate approves missions the robot then refuses.
 
 ### Which feature helps how much? (`scripts/compare_policies.py`)
 
-10 seeds × 400 simulated s, 18 robots, same tasks/robots/drains/noise for every policy. Two loads:
+5 seeds × 400 simulated s, 18 robots, same tasks/robots/drains/noise for every policy. Two loads:
 **saturated** (1.2 tasks/s, more than the fleet can do → measures capacity) and **normal**
-(0.5 tasks/s like the live system → measures responsiveness). Values are means; "Δ vs fixed" is
-the paired per-seed difference ± 95 % CI. Full table: `docs/results/ablation.txt`.
+(0.5 tasks/s → measures responsiveness). Values are means; "Δ vs fixed" is the paired per-seed
+difference ± 95 % CI. Full table: `docs/results/ablation.txt`.
 
 | Load / drain | Policy | Jobs done | Δ vs fixed | Handoffs | p90 service s |
 |---|---|---|---|---|---|
-| saturated / default | fixed 20 % | 294 | — | 22 | 75 |
-| | risk gate | 304 | +10 ± 5 | 3 | 72 |
-| | + finish-time queueing | **375** | **+81 ± 4** | 9 | 62 |
-| | + drain learning (default) | 374 | +80 ± 6 | 6 | 64 |
-| | oracle (true drains) | 368 | +74 ± 7 | 5 | 67 |
-| | fixed 20 % + same extras | 340 | +46 ± 5 | 198 | 79 |
-| saturated / demanding | fixed 20 % | 263 | — | 211 | 93 |
-| | risk gate | **284** | **+21 ± 8** | 0.6 | 65 |
-| | + relays + queueing + learning | 252 | −12 ± 10 | 2 | 115 |
-| normal / demanding | fixed 20 % | 165 | — | 237 | 26 |
-| | risk gate | 141 | −25 ± 3 | 0 | 17 |
-| | + relays + queueing + learning | 158 | −7 ± 4 | 1.4 | 71 |
+| saturated / default | fixed 20 % | 248 | — | 51 | 113 |
+| | risk gate | 260 | +12 ± 17 | 4.6 | 99 |
+| | + finish-time queueing | **331** | **+83 ± 14** | 18 | 91 |
+| | + drain learning (default) | 334 | +86 ± 18 | 27 | 92 |
+| | oracle (true drains) | 330 | +82 ± 11 | 12 | 95 |
+| | fixed 20 % + same extras | 294 | +46 ± 25 | 346 | 100 |
+| | battery-unaware | 100 | −149 ± 34 | 14 | 84 |
+| saturated / demanding | fixed 20 % | 201 | — | 194 | 130 |
+| | risk gate | **255** | **+54 ± 9** | 14 | 119 |
+| | + relays + queueing + learning | 239 | +38 ± 16 | 7 | 131 |
+| normal / demanding | fixed 20 % | 147 | — | 180 | 44 |
+| | risk gate | 148 | +2 ± 10 | 2 | 26 |
+| | + relays + queueing + learning | 148 | +1 ± 11 | 5 | 71 |
 
 **How to explain it honestly.**
-1. **The risk gate is the core result.** It almost eliminates handoffs (22 → 3, 211 → 0.6), never
-   loses more robots than the fixed rule, and at saturation adds +3.5 % (default) and +8 %
-   (demanding) completed jobs with shorter tail service times.
-2. **Finish-time queueing is the biggest single gain** (+27 % at saturation): a nearly-free robot
-   next to a task beats calling an idle robot from across the map.
-3. **Drain learning works but buys little throughput.** It matches an allocator told the true
-   drains (the oracle), and cuts handoffs about a third, but throughput is the same — at these
-   settings, knowing each robot's drain exactly isn't the bottleneck.
-4. **Planned relays are a trade-off.** Without them the gate marks long transports under demanding
-   drain *infeasible* (they are simply never done — e.g. 39 of them in one run). Relays get every
-   job done, but each leg repeats the load/unload handling, so fewer total jobs fit in the time. The
-   fixed rule completes slightly more jobs under demanding drain at normal load, but only through
-   ~240 handoffs per run: robots run nearly flat, drop the load part-way, and another robot carries
-   on. That works in a simulation; in a real warehouse each of those is a robot stopped in an aisle
-   at 5 % battery.
-5. **Battery-unaware allocation** loses 10 of 18 robots at default drain and all 18 under
-   demanding drain.
+1. **The risk gate's clear effect is on handoffs** (51 → 4.6, 194 → 14). Under demanding drain it also
+   does 27 % more jobs and loses 0.2 instead of 1.2 robots per run. At default drain its gain in jobs
+   (+12 ± 17) is within noise.
+2. **Finish-time queueing is the biggest single gain** (260 → 331 jobs, +27 %).
+3. **Drain learning makes no measurable difference**, and neither does telling the allocator the true
+   drains (the oracle): knowing each robot's drain is not the bottleneck here.
+4. **Planned relays are a trade-off.** They let long transports be served under demanding drain, but
+   each leg repeats loading and unloading: 239 jobs against 255 for the gate alone, and a longer tail
+   service time at normal load (71 against 26 s).
+5. **Battery-unaware allocation** loses 15.8 of 18 robots at default drain, 17.4 under demanding drain.
 
 Do not overclaim: simulation only; numbers depend on the settings; ε is a model probability under
 a normal approximation, not a guarantee.
@@ -784,8 +778,12 @@ Gazebo/Nav2 integration.
 **Why a probability-based gate instead of a fixed 20 % reserve?**
 Uncertainty scales with the mission: a fixed reserve is too cautious for short tasks and
 too thin for long ones. The risk rule sizes the margin to the mission and to how unsure the
-allocator is about that robot's drain. Measured at saturation: +21 ± 8 jobs and handoffs
-211 → 0.6 per run under demanding drain; +10 ± 5 jobs and 22 → 3 at default drain (§12).
+allocator is about that robot's drain. Measured at saturation: +54 ± 9 jobs and handoffs
+194 → 14 per run under demanding drain; 51 → 4.6 handoffs at default drain (§12).
+
+**Does the gate really hold its 1 %?**
+Not on the warehouse: about 2 % of accepted missions end badly at ε = 1 % (it holds at 5 %). Probably
+aisle congestion the model leaves out. Say this before you are asked.
 
 **Why let a busy robot claim its next task?**
 A robot finishing in 2 s right next to a new task beats an idle robot across the map. Bidding by
@@ -794,7 +792,7 @@ jobs at saturation.
 
 **Does learning each robot's drain help?**
 It works — estimates converge within a few percent and match an allocator told the true values —
-and cuts handoffs by about a third, but it doesn't raise throughput at these settings. Say that.
+but it changes neither jobs nor handoffs measurably at these settings. Say that.
 
 **Why do relays reduce throughput?**
 Each relay leg repeats loading/unloading, and long transports take capacity that could do several
@@ -810,8 +808,9 @@ Only the allocator assigns; it marks the winner busy immediately and tasks have 
 `assigned_to`. Robots ignore assignments not addressed to them.
 
 **What if a robot runs out of battery away from a charger?**
-It goes `DEAD`, drops its task (`battery_depleted`), and the task is re-auctioned. The
-reserve and safety floor make this rare; tests assert 0 deaths in normal runs.
+It goes `DEAD`, drops its task (`battery_depleted`), and the task is re-auctioned. An
+alert tells the worker which robot and where; after collecting it they press **Picked up**, and it
+continues from a free charger. Until then it stays an obstacle. Rare, but not zero.
 
 **How is this "battery-aware" vs. plain nearest-robot?**
 Plain nearest-robot ignores energy; it will happily send a 20 % robot on a 25 % mission.

@@ -22,7 +22,7 @@ and excluded) as mean and 90th percentile. "d done vs fixed" is the paired per-s
 difference in jobs completed against the fixed 20% baseline.
 Run: PYTHONPATH=src/battery_swarm python3 scripts/compare_policies.py [seeds]
 """
-import math, random, statistics, sys
+import math, multiprocessing, random, statistics, sys
 from battery_swarm.core.config import SwarmConfig
 from battery_swarm.core.layout import Warehouse
 from battery_swarm.core.robot_model import RobotModel, TaskSpec, DEAD, CHARGING, RETURNING
@@ -110,24 +110,36 @@ def ci(xs):
     return statistics.mean(xs), T95.get(len(xs) - 1, 2.0) * statistics.stdev(xs) / len(xs) ** 0.5
 
 
-def main(seeds=range(1, 11)):
-    print(f'seeds={len(seeds)}; values are mean +- 95% CI over seeds')
+# The arms that answer a question at that load and drain (a policy missing here adds nothing new).
+ARMS = [('saturated', 'default', list(POLICIES)),
+        ('saturated', 'demanding', ['battery-unaware', 'fixed 20%', 'risk', 'risk +relay +queue +learn']),
+        ('normal', 'demanding', ['fixed 20%', 'risk', 'risk +relay +queue +learn'])]
+
+
+def _job(args):
+    load, profile, name, seed = args
+    kw = dict(PROFILES[profile], **POLICIES[name])
+    oracle = kw.pop('oracle', False)
+    return run(SwarmConfig(**kw), seed, LOADS[load], oracle=oracle)
+
+
+def main(seeds):
+    jobs = [(lo, pr, name, s) for lo, pr, names in ARMS for name in names for s in seeds]
+    with multiprocessing.Pool() as pool:
+        results = dict(zip(jobs, pool.map(_job, jobs, chunksize=1)))
+    print(f'warehouse floor, 18 robots, 400 s, seeds={len(seeds)}; values are mean +- 95% CI over seeds')
     print(f'{"load":9} {"profile":9} {"policy":26} {"done":>11} {"d done vs fixed":>16} {"lost":>9} '
           f'{"handoffs":>12} {"relays":>6} {"service s":>10} {"p90 s":>7}')
-    for lname, rate in LOADS.items():
-        for pname, pk in PROFILES.items():
-            base = None
-            for name, ok in POLICIES.items():
-                ok = dict(ok); oracle = ok.pop('oracle', False)
-                rs = [run(SwarmConfig(**{**pk, **ok}), s, rate, oracle=oracle) for s in seeds]
-                if name == 'fixed 20%':
-                    base = rs
-                d = ci([a['done'] - b['done'] for a, b in zip(rs, base)]) if base else (float('nan'), 0)
-                f = lambda k, rs=rs: '%.1f+-%.1f' % ci([r[k] for r in rs])
-                print(f'{lname:9} {pname:9} {name:26} {f("done"):>11} {"%+.1f+-%.1f" % d:>16} {f("dead"):>9} '
-                      f'{f("handoffs"):>12} {ci([r["relays"] for r in rs])[0]:6.1f} '
-                      f'{ci([r["service"] for r in rs])[0]:10.1f} {ci([r["p90"] for r in rs])[0]:7.1f}', flush=True)
+    for lo, pr, names in ARMS:
+        base = [results[lo, pr, 'fixed 20%', s] for s in seeds]
+        for name in names:
+            rs = [results[lo, pr, name, s] for s in seeds]
+            d = ci([a['done'] - b['done'] for a, b in zip(rs, base)])
+            f = lambda k, rs=rs: '%.1f+-%.1f' % ci([r[k] for r in rs])
+            print(f'{lo:9} {pr:9} {name:26} {f("done"):>11} {"%+.1f+-%.1f" % d:>16} {f("dead"):>9} '
+                  f'{f("handoffs"):>12} {ci([r["relays"] for r in rs])[0]:6.1f} '
+                  f'{ci([r["service"] for r in rs])[0]:10.1f} {ci([r["p90"] for r in rs])[0]:7.1f}')
 
 
 if __name__ == '__main__':
-    main(range(1, 1 + (int(sys.argv[1]) if len(sys.argv) > 1 else 10)))
+    main(range(1, 1 + (int(sys.argv[1]) if len(sys.argv) > 1 else 5)))

@@ -26,6 +26,7 @@ src/battery_swarm/battery_swarm/
         tasks.py                task KINDS (pick/transport/scan/restock), draw_kind(), task_args()
         layout.py               Warehouse: the floor (docks, one-way rack aisles, chargers), routes,
                                 distances, task spawning by zone, snap, penetration, describe
+        broadcast.py            when a robot broadcasts: 20 Hz moving, 2 Hz still, changes at once
         energy.py               EnergyModel: travel, mission_energy (+ loaded carry leg), risk gate
         robot_model.py          RobotModel state machine, assign() (+ queue one), step(dt), abort
         allocator.py            Allocator: plan() auction, finish-time bids, relays, drain learning
@@ -35,15 +36,15 @@ src/battery_swarm/battery_swarm/
     dashboard_node.py           stdlib HTTP server + ROS client; JSON API
     web/index.html              single-file dashboard (vanilla JS, canvas)
 src/battery_swarm/launch/swarm.launch.py
-src/battery_swarm/test/test_core.py   67 tests (no ROS needed)
+src/battery_swarm/test/test_core.py   69 tests (no ROS needed)
 scripts/smoke_test.py, smoke.sh       end-to-end handoff test (needs the Docker image)
-scripts/compare_policies.py            ablation, 2 loads x 2 drain profiles, 95% CIs (headless, ~15 min)
-scripts/risk_calibration.py           does the risk gate keep its promise? (headless, ~5 min)
+scripts/compare_policies.py            ablation, 2 loads x 2 drain profiles, 95% CIs (headless, ~2 min on 8 cores)
+scripts/risk_calibration.py           does the risk gate keep its promise? (headless, ~1.5 min)
 scripts/separation_check.py           closest approach between robots on the live system
 docs/                           ALL documentation lives here
     STUDY_GUIDE.md              detailed explanation for studying/presenting (source of truth)
     REFERENCES.md               the 7 papers the project builds on (verified) + other sources
-    presentation/               22-slide deck (.pptx, speaker notes) + build_deck.js that generates it
+    presentation/               23-slide deck (.pptx, speaker notes) + build_deck.js that generates it
     paper/                      IEEE-format paper (.tex + .pdf), cites the same 7 papers
     results/                    raw outputs of compare_policies.py and risk_calibration.py
 Dockerfile, docker-compose.yml, docker/entrypoint.sh
@@ -130,15 +131,17 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
   away from base for `idle_charge_after` (2 s) below 80 % also goes to top up.
 - **Lost assignments (`Allocator._reconcile`):** a robot given a task counts as having it until its
   broadcasts confirm it (an outdated "idle" broadcast used to get it several tasks); a task its
-  broadcasts don't list 60 times running (`LOST_AFTER`, ~3 s) is auctioned again. A transport that
+  broadcasts don't list for `LOST_AFTER` (3 s) is auctioned again. A transport that
   even a full idle robot can't take is split into relay legs (`_try_relay`).
   A robot silent for 5 s is dropped and its work re-auctioned (`drop_robot`, `ROBOT_TIMEOUT` in
   `allocator_node`); a give-back from a robot that no longer owns the task is ignored.
+- **Dead robot:** alert (event kind `pickup`, Robots tile); a worker collects it and presses *Picked up*
+  (`/robot_pickup` → `RobotModel.recover`: closest free charger). Until then it is an obstacle.
 - **Retry guard:** a task remembers the battery at which a robot gave it back; that robot
   is skipped until it gains 10 %. Without this, refusals loop forever (this was a real bug,
   12,000+ handoffs in a stress run; regression test exists).
 - ROS interface: topics `/robot_states /task_assignment /task_completed /task_released
-  /swarm_state /swarm_events /set_battery /sim_speed(latched)`; services `add_task`,
+  /swarm_state /swarm_events /set_battery /robot_pickup /sim_speed(latched)`; services `add_task`,
   `set_auto_gen`. Full table in `docs/STUDY_GUIDE.md` §8.
 
 ## Conventions and gotchas
@@ -183,7 +186,7 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
 GET  /               page          GET  /api/state   snapshot (ts, robots, tasks, stations, layout,
                                    stats, last 60 events, 120 s history, task kinds, limits)
 POST /api/task       {"x","y","priority","kind"?,"dx"?,"dy"?,"work_cost"?}  (transport needs dx,dy)
-POST /api/battery    {"robot_id","battery"}      POST /api/autogen {"enabled"}
+POST /api/battery    {"robot_id","battery"}      POST /api/pickup {"robot_id"}      POST /api/autogen {"enabled"}
 POST /api/speed      {"speed"}   (0.1–20)
 ```
 UI design rules (researched; sources in `docs/REFERENCES.md`): one
@@ -210,8 +213,8 @@ files in this order: `core/config.py` → `core/energy.py` → `core/robot_model
 Worked example used everywhere: robot (100,300), task (400,100), work 5 % →
 13.88 + 5.00 + 2.12 = **21.00 %** (route 462.7); a 90 % robot is eligible, a 35 % robot is not.
 
-**Make or edit a presentation:** the deck is `docs/presentation/Battery_Swarm_Presentation.pptx` (22 slides:
-title, problem, papers, paper→ours table, added/simplified, architecture, task kinds, life of a
+**Make or edit a presentation:** the deck is `docs/presentation/Battery_Swarm_Presentation.pptx` (23 slides:
+title, problem, papers, paper→ours table, added/simplified, architecture, warehouse floor, task kinds, life of a
 task, energy cost, risk gate chart, state machine, handoff, allocator, three extensions, collision
 avoidance, two bugs, ROS interface, dashboard tour, verified, ablation chart, calibration, limits).
 It is generated by `docs/presentation/build_deck.js` (pptxgenjs).
@@ -231,30 +234,23 @@ Do not claim results the repo doesn't back (see "Verified" below).
 
 Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run the scripts to refresh).
 
-- 67 tests pass (late give-backs / silent robots; idle parking / charger choice / lost assignments; code-review regressions; one robot per charger; opportunity charging; warehouse routing/one-way/snap/zones/swarm; energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
+- 69 tests pass (message traffic; dead-robot pickup; late give-backs / silent robots; idle parking / charger choice / lost assignments; code-review regressions; one robot per charger; opportunity charging; warehouse routing/one-way/snap/zones/swarm; energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
   queueing, relays, drain learning, collision avoidance, headless 18-robot swarm).
-- The next two blocks (risk gate, ablation) and the paper/deck numbers were measured on the earlier open-floor version of the project (removed; code at commit `4cfa0c3`).
-  The scripts now run on the warehouse; results not regenerated there.
-- **Risk gate keeps its promise** (`risk_calibration.py`, 5 seeds x 400 s): share of accepted
-  missions ending in a low-battery give-back or death stays near or below ε for ε ≤ 0.05
-  (default: 0.50 % at ε 0.01, 0.25 % at 0.001; demanding: 0.26 % at 0.01, 0 % at 0.001) and is
-  ~1 % at loose ε 0.1-0.2. Robot-side refusals fall from ~26 % (ε 0.2) to ≤ 0.5 % (ε ≤ 0.01).
-- **Ablation** (`compare_policies.py`, 10 seeds x 400 s, 18 robots, mean ± 95 % CI, paired vs fixed 20 %):
-  - Saturated (1.2 tasks/s), default drain: fixed 294 jobs / 22 handoffs → risk gate 304 (+10 ± 5)
-    / 3 → + finish-time queueing 375 (**+81 ± 4, +27 %**), p90 service 75 → 62 s. Fixed 20 % given
-    the same queueing: 340 jobs but 198 handoffs.
-  - Saturated, demanding drain: fixed 263 / 211 handoffs → risk gate 284 (+21 ± 8) / 0.6,
-    p90 service 93 → 65 s.
-  - Drain learning matches the oracle (allocator told true drains): 374 vs 368 jobs; it cuts
-    handoffs ~35 % at saturation (9.2 → 5.9) but does not change throughput significantly.
-  - Planned relays are a **trade-off**: they serve long transports the gate would mark infeasible,
-    but cost capacity — demanding drain, normal load: full system 158 jobs vs fixed 165 (−7 ± 4),
-    while fixed needs 237 handoffs/run (unplanned relays via set-down). Saturated demanding:
-    risk+relay 250 vs risk 284.
-  - Normal load (0.5 tasks/s), default drain: all battery-aware policies keep up (~190 jobs);
-    differences are within noise.
-  - Battery-unaware loses 10/18 robots (default, saturated) and 18/18 (demanding).
-- Smoke test PASS after every change (latest, warehouse: R3 gave back T15, R8 completed it; 18 robots seen).
+- **Risk gate calibration** (`risk_calibration.py`, warehouse, 3 seeds × 400 s, saturated): share of
+  accepted missions ending in a low-battery give-back or death (an upper bound). Kept at ε ≥ 0.05
+  (default 2.0 %, demanding 2.6 % at 0.05). **Not kept at the default ε = 0.01: 1.8 % / 2.2 %**, and
+  0.001 hardly helps (1.6 % / 2.2 %); probably aisle congestion the model leaves out (cause not
+  measured; 0.5 % before the warehouse). Never say the gate keeps its 1 % promise. Refusals 45 → 0.2 %.
+- **Ablation** (`compare_policies.py`, warehouse, 5 seeds × 400 s, 18 robots, ± 95 % CI, paired vs fixed 20 %):
+  - Saturated, default drain: fixed 248 jobs / 51 handoffs → risk gate 260 (+12 ± 17, noise) / 4.6 →
+    + finish-time 331 (**+27 % over the gate**) / 18. Fixed with the same extras: 294 / 346 handoffs.
+  - Saturated, demanding: fixed 201 / 194 → risk gate **255 (+54 ± 9)** / 14, lost 1.2 → 0.2 robots.
+  - Drain learning and the oracle: no measurable difference in jobs (334, 330 vs 331) or handoffs.
+  - Relays cost capacity: full system 239 vs gate alone 255 (saturated demanding); equal at normal load.
+  - Battery-unaware loses 15.8/18 robots (default) and 17.4/18 (demanding).
+- **Message traffic** (live, 3×, mains power): 20 Hz from all → 20 Hz moving / 2 Hz still: 360 → 207
+  messages/s, CPU 346 → 207 %, closest approach 16.1 → 18.0 units (13 vs 8 of ~69k samples below 26).
+- Smoke test PASS after every change (latest, warehouse: R11 gave back T22, R6 completed it; 18 robots seen).
 - **Warehouse layout** (headless, 18 robots, 400 s): normal load 0.5 tasks/s keeps up (175–185 jobs,
   0 deaths, backlog 11–26 at the end); saturated 1.2 tasks/s ~297 jobs vs ~369 on the open floor,
   more relays (15–29) and give-backs (12–15). Robots never overlap a rack (0 of ~57k samples), stopped
