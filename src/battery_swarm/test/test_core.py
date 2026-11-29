@@ -633,3 +633,91 @@ def test_learned_drain_changes_the_gate_per_robot():
 def test_learning_off_uses_the_fleet_prior():
     a = Allocator(SwarmConfig(learn_drain=0.0), BASES)
     assert a.drain_estimate(3) == (None, None)
+
+
+# --- liveness: lost assignments and silent robots --------------------------------
+
+def test_lost_assignment_is_reauctioned_after_grace_period():
+    r1 = RobotModel(1, 100, 300, CFG, BASES)
+    a = Allocator(CFG, BASES)
+    a.update_robot(r1.view(), now=0.0)
+    t = a.add_task(300, 200, 1, 3.0)
+    (asg,), _ = a.plan()
+    assert asg.robot_id == 1 and t.status == ASSIGNED
+    # the TaskAssignment never arrives: the robot keeps reporting IDLE with no task
+    for step in range(1, 11):
+        now = step * 0.2
+        a.update_robot(r1.view(), now=now)
+        a.check_liveness(now)
+    assert t.status == ASSIGNED                       # still inside the grace period at 2.0 s
+    a.update_robot(r1.view(), now=2.4)
+    events = a.check_liveness(2.4)
+    assert t.status == PENDING and t.assigned_to == -1 and a.handoff_count == 1
+    assert events and events[0][0] == 'handoff' and events[0][2] == t.id
+    assert t.refused.get(1) is not None              # retry guard: no win/lose loop on a deaf robot
+    assert a.plan()[0] == []                          # R1 isn't re-offered it until it gains battery
+
+
+def test_confirmed_assignment_is_not_reauctioned():
+    r1 = RobotModel(1, 100, 300, CFG, BASES)
+    a = Allocator(CFG, BASES)
+    a.update_robot(r1.view(), now=0.0)
+    t = a.add_task(300, 200, 1, 3.0)
+    a.plan()
+    assert r1.assign(spec_of(t)) == []                # the message arrives
+    for step in range(1, 30):
+        r1.step(0.1)
+        a.update_robot(r1.view(), now=step * 0.2)
+        assert a.check_liveness(step * 0.2) == []
+    assert t.status == ASSIGNED and t.assigned_to == 1
+
+
+def test_silent_robot_is_dropped_and_its_task_reauctioned():
+    r1 = RobotModel(1, 100, 300, CFG, BASES)
+    r2 = RobotModel(2, 500, 300, CFG, BASES)
+    a = Allocator(CFG, BASES)
+    a.update_robot(r1.view(), now=0.0); a.update_robot(r2.view(), now=0.0)
+    t = a.add_task(150, 300, 1, 4.0)
+    (asg,), _ = a.plan()
+    assert asg.robot_id == 1
+    r1.assign(spec_of(t)); r1.step(0.1)
+    a.update_robot(r1.view(), now=0.1)
+    # robot 1's process dies: only robot 2 keeps reporting
+    for step in range(1, 20):
+        now = 0.1 + step * 0.2
+        a.update_robot(r2.view(), now=now)
+        a.check_liveness(now)
+    assert 1 not in a.robots and t.status == PENDING and a.handoff_count == 1
+    (again,), _ = a.plan()
+    assert again.robot_id == 2
+    t2 = a.add_task(160, 300, 1, 4.0)                 # a silent robot never wins new work
+    a.plan()
+    assert t2.assigned_to != 1
+
+
+def test_robot_that_reports_again_rejoins_the_pool():
+    a = Allocator(CFG, BASES)
+    r1 = RobotModel(1, 100, 300, CFG, BASES)
+    a.update_robot(r1.view(), now=0.0)
+    a.check_liveness(10.0)
+    assert 1 not in a.robots
+    a.update_robot(r1.view(), now=10.1)
+    assert 1 in a.robots
+
+
+def test_late_release_from_dropped_robot_does_not_undo_reauction():
+    r1 = RobotModel(1, 100, 300, CFG, BASES)
+    r2 = RobotModel(2, 500, 300, CFG, BASES)
+    a = Allocator(CFG, BASES)
+    a.update_robot(r1.view(), now=0.0); a.update_robot(r2.view(), now=0.0)
+    t = a.add_task(150, 300, 1, 4.0)
+    a.plan()
+    r1.assign(spec_of(t)); r1.step(0.1)
+    a.update_robot(r1.view(), now=0.1)
+    a.update_robot(r2.view(), now=3.5)
+    a.check_liveness(3.5)                             # R1 stalled: dropped, task re-auctioned
+    (asg,), _ = a.plan()
+    assert asg.robot_id == 2 and t.assigned_to == 2
+    handoffs = a.handoff_count
+    a.on_released(1, t.id, 30.0)                      # R1 wakes up and gives back its old copy
+    assert t.status == ASSIGNED and t.assigned_to == 2 and a.handoff_count == handoffs

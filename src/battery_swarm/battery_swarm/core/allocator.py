@@ -94,6 +94,8 @@ class Allocator:
         self.beliefs: Dict[int, DrainBelief] = {}
         self._mission_start: Dict[int, Tuple[int, float, float, float]] = {}  # rid -> (task, battery, x, y)
         self.relay_count = 0             # transports split into relay legs
+        self.last_seen: Dict[int, float] = {}    # rid -> time of its last state report
+        self._unconfirmed: Dict[int, float] = {} # task id -> since when its robot hasn't reported it
 
     # -- inputs ---------------------------------------------------------
 
@@ -116,7 +118,9 @@ class Allocator:
         self.tasks[t.id] = t
         return t
 
-    def update_robot(self, view: RobotView) -> None:
+    def update_robot(self, view: RobotView, now: Optional[float] = None) -> None:
+        if now is not None:
+            self.last_seen[view.id] = now
         start = self._mission_start.get(view.id)
         if view.current_task_id != -1 and (start is None or start[0] != view.current_task_id):
             # a mission starts: remember where and with how much battery, to learn the drain
@@ -228,6 +232,8 @@ class Allocator:
         `at`: where the robot set a load down; the task now starts from there."""
         t = self.tasks.get(task_id)
         r = self.robots.get(robot_id)
+        if t is not None and t.assigned_to not in (robot_id, -1):
+            return t                             # stale: re-auctioned away from this robot already
         if t is not None and at is not None and t.status != COMPLETED:
             t.x, t.y = at
             t.relocated += 1
@@ -241,12 +247,56 @@ class Allocator:
             r.state = 'RETURNING'  # don't re-bid it before its next broadcast
             r.current_task_id = -1
         if t and t.status != COMPLETED:
-            t.status = PENDING
-            t.assigned_to = -1
-            t.deferred = False
-            t.handoffs += 1
-            self.handoff_count += 1
+            self._requeue(t)
         return t
+
+    def _requeue(self, t: TaskRecord) -> None:
+        """Put a task back up for auction (counts as a handoff)."""
+        t.status = PENDING
+        t.assigned_to = -1
+        t.deferred = False
+        t.handoffs += 1
+        self.handoff_count += 1
+
+    # -- liveness ---------------------------------------------------------
+
+    def check_liveness(self, now: float) -> List[AllocEvent]:
+        """Recover work from robots we can no longer trust to do it.
+        A robot silent for `robot_timeout` is dropped (it rejoins on its next report)
+        and its tasks are re-auctioned. A task whose robot hasn't reported it as
+        current or next for `assign_timeout` (the assignment was lost) is re-auctioned.
+        Only robots reported with `update_robot(view, now)` are watched."""
+        events: List[AllocEvent] = []
+        for rid, seen in list(self.last_seen.items()):
+            if now - seen <= self.cfg.robot_timeout:
+                continue
+            del self.last_seen[rid]
+            self.robots.pop(rid, None)
+            self._mission_start.pop(rid, None)
+            for t in self.tasks.values():
+                if t.assigned_to == rid and t.status in (ASSIGNED, QUEUED):
+                    self._requeue(t)
+                    events.append(('handoff', rid, t.id, f'R{rid} stopped reporting: '
+                                   f'{kind_of(t.kind).label} T{t.id} -> re-auction'))
+        waiting: Dict[int, float] = {}
+        for t in self.tasks.values():
+            if t.status not in (ASSIGNED, QUEUED):
+                continue
+            r = self.robots.get(t.assigned_to)
+            if r is not None and t.id in (r.current_task_id, r.queued_task_id):
+                continue                         # the robot has it
+            since = self._unconfirmed.get(t.id, now)
+            if now - since > self.cfg.assign_timeout:
+                rid = t.assigned_to
+                if r is not None:                # retry guard: don't loop on a robot that never accepts
+                    t.refused[rid] = r.battery
+                self._requeue(t)
+                events.append(('handoff', rid, t.id, f'R{rid} never confirmed '
+                               f'{kind_of(t.kind).label} T{t.id} (assignment lost) -> re-auction'))
+            else:
+                waiting[t.id] = since
+        self._unconfirmed = waiting
+        return events
 
     # -- the auction ----------------------------------------------------
 

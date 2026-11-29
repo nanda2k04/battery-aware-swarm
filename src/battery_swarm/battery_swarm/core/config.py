@@ -33,6 +33,8 @@ class SwarmConfig:
     energy_weight: float = 5.0        # bid cost per battery % a mission consumes
     workload_weight: float = 10.0     # bid cost per task a robot already completed
     retry_gain: float = 10.0          # a robot that gave a task back needs this much more battery to retry it
+    robot_timeout: float = 3.0        # wall s with no state report -> robot dropped, its tasks re-auctioned
+    assign_timeout: float = 2.0       # wall s a robot may fail to report an assigned task before re-auction
     detour_factor: float = 1.25       # robot-side margin for detours around other robots
     robot_radius: float = 13.0        # physical footprint; two robots keep >= 2x this apart
     clearance_margin: float = 1.3     # keep this x (2 x radius) from others; absorbs comms latency

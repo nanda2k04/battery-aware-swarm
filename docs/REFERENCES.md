@@ -1,8 +1,10 @@
 # References
 
-The seven papers this project builds on. Each was checked against arXiv, Crossref or
-Semantic Scholar (titles, authors, venue, year). Six are from 2022–2026; the one older paper
-(Korsah 2013) is kept because two of the recent ones cite it.
+The ten papers this project builds on. Each was checked against arXiv, Crossref or
+Semantic Scholar (titles, authors, venue, year). Papers 1–7 are the original core list (six are
+from 2022–2026; Korsah 2013 is kept because two of the recent ones cite it). Papers 8–10 were
+added in November 2026 to give peer-reviewed sources for the risk gate, planned relays and the
+auction design. The wider survey is in [`RELATED_WORK.md`](RELATED_WORK.md).
 
 | # | Paper | Venue, year | What this project takes from it |
 |---|---|---|---|
@@ -13,6 +15,9 @@ Semantic Scholar (titles, authors, venue, year). Six are from 2022–2026; the o
 | 5 | M. S. Talamali, G. Miyauchi, T. Watteyne, M. S. Couceiro, R. Groß — *Ready, Bid, Go! On-Demand Delivery Using Fleets of Drones with Unknown, Heterogeneous Energy Storage Constraints* | AAMAS 2025 · [arXiv:2504.08585](https://arxiv.org/abs/2504.08585) | Auctions when each robot's energy use is unknown and must be learned — the closest work to our online drain learning. |
 | 6 | J. Li, S. Bakshi, J. Chu, S. Li, D. Chen — *Auction-Based Task Allocation with Energy-Conscientious Trajectory Optimization for AMR Fleets* | arXiv preprint, 2026 · [arXiv:2603.21545](https://arxiv.org/abs/2603.21545) | Energy-aware auction for warehouse robots that reschedules when energy use deviates from the estimate. |
 | 7 | G. A. Korsah, A. Stentz, M. B. Dias — *A Comprehensive Taxonomy for Multi-Robot Task Allocation* | International Journal of Robotics Research 32(12), 2013 | The standard vocabulary for the problem (our allocator is single-task robots, single-robot tasks, mostly instantaneous assignment). |
+| 8 | F. Yang, N. Chakraborty — *Algorithm for Multi-Robot Chance-Constrained Generalized Assignment Problem with Stochastic Resource Consumption* | IEEE/RSJ IROS 2020, pp. 4329–4336 · [doi:10.1109/IROS45743.2020.9341726](https://doi.org/10.1109/IROS45743.2020.9341726) | Peer-reviewed backing for the risk gate: each robot's battery budget must hold with high probability while task energy use is random. Our gate is a simpler per-mission version (normal approximation, one task at a time). |
+| 9 | A. Bärtschi, J. Chalopin, S. Das, Y. Disser, B. Geissmann, D. Graf, A. Labourel, M. Mihalák — *Collaborative Delivery with Energy-Constrained Mobile Robots* | Theoretical Computer Science 810:2–14, 2020 (conference version SIROCCO 2016) · [arXiv:1608.08500](https://arxiv.org/abs/1608.08500) | Theory behind planned relays: energy-limited agents hand an item along to reach a target, including the "returning" variant where each agent must get back to its start, like our return-to-base rule. |
+| 10 | M. B. Dias, R. Zlot, N. Kalra, A. Stentz — *Market-Based Multirobot Coordination: A Survey and Analysis* | Proceedings of the IEEE 94(7):1257–1270, 2006 | The standard reference for auction-based allocation. Our central auctioneer with robot veto is one of the market designs it describes. |
 
 ## Older work, and where it is cited
 

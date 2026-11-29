@@ -329,6 +329,27 @@ Fix: each task remembers `refused[robot_id] = battery at refusal`. That robot is
 skipped for that task until its battery is `retry_gain` (10 %) higher. A regression test
 covers it (`test_robot_that_refused_is_not_offered_same_task_again`).
 
+### Liveness: lost messages and crashed robots
+
+Two holes found in a later review (November 2026), both reproduced headless first:
+
+- **Lost assignment.** The allocator marks a task `Assigned` when it publishes it. If the
+  message never arrives, the robot keeps broadcasting `IDLE`, and the task used to stay
+  `Assigned` forever. Now, if the robot hasn't reported the task as current or next for
+  `assign_timeout` (2 s), it is re-auctioned.
+- **Crashed robot process.** The allocator kept the robot's last state forever, and an idle
+  stale robot kept *winning* new tasks. Now a robot silent for `robot_timeout` (3 s) is
+  dropped and its tasks re-auctioned; it rejoins on its next report.
+
+Both use wall-clock time (reports arrive at a wall-clock rate) and live in
+`Allocator.check_liveness`, called every tick by `allocator_node`. Verified live: `kill -9`
+of a working robot → "R2 stopped reporting: Restock T34 → re-auction" → R18 took it; 60 s
+of normal running raised no false re-auctions. A lost assignment also sets the retry guard for that robot, so a robot that
+never accepts can't win and lose the same task forever, and a late give-back from a dropped
+robot is ignored if the task already belongs to another robot. Caveat: a dropped robot that was
+only paused (not dead) may still finish a task that was meanwhile re-auctioned (there is no
+cancel message), so it can be done twice; it is counted once.
+
 ---
 
 ## 7b. Collision avoidance and docking bays
@@ -507,7 +528,7 @@ src/
     │   ├── dashboard_node.py      #    HTTP server (stdlib) + ROS subscriptions/clients
     │   └── web/index.html         #    the single-page dashboard
     ├── launch/swarm.launch.py     # starts allocator + dashboard + N robots, spread around the bases
-    └── test/test_core.py          # 49 tests
+    └── test/test_core.py          # 54 tests
 scripts/smoke_test.py, smoke.sh    # end-to-end handoff check on the live ROS system
 scripts/compare_policies.py        # headless ablation with confidence intervals
 scripts/risk_calibration.py        # does the risk gate keep its promise?
@@ -613,7 +634,7 @@ factor so the load scales with the speed. Default is 3× (`SIM_SPEED` env /
 
 | Layer | How |
 |---|---|
-| Unit + headless (no ROS) | `pytest src/battery_swarm/test` — **49 tests**: energy (return trip, loaded leg), task kinds, transport load→carry→unload, set-down and carry-on, robot (refuse, abort, recharge, idle top-up, charging at 0 %), allocator (skip low battery, defer, infeasible, reassign, no refuse/re-offer loop), risk gate (margin grows with mission, ε ordering, ε = 0 legacy), finish-time queueing (near busy robot beats far idle one; both missions budgeted; abort releases the queued task), relays (legs serviceable, unblock in order, count once, relay points off the pads), drain learning (hungry vs efficient robot learned; gate changes per robot), free-bay docking (walled-in inner bay), collision avoidance, 18-robot swarm runs |
+| Unit + headless (no ROS) | `pytest src/battery_swarm/test` — **54 tests**: energy (return trip, loaded leg), task kinds, transport load→carry→unload, set-down and carry-on, robot (refuse, abort, recharge, idle top-up, charging at 0 %), allocator (skip low battery, defer, infeasible, reassign, no refuse/re-offer loop), risk gate (margin grows with mission, ε ordering, ε = 0 legacy), finish-time queueing (near busy robot beats far idle one; both missions budgeted; abort releases the queued task), relays (legs serviceable, unblock in order, count once, relay points off the pads), drain learning (hungry vs efficient robot learned; gate changes per robot), free-bay docking (walled-in inner bay), collision avoidance, liveness (lost assignment re-auctioned after a grace period; silent robot dropped and its task re-auctioned; it rejoins when it reports again; a late give-back from a dropped robot is ignored), 18-robot swarm runs |
 | Does the gate keep its promise? | `scripts/risk_calibration.py` |
 | Which feature helps how much? | `scripts/compare_policies.py` (ablation, 95 % CIs) |
 | End-to-end on real ROS 2 | `scripts/smoke.sh`: force a working robot to 8 %, require it gives the task back and a *different* robot completes it — PASS after every change |
@@ -770,7 +791,7 @@ Section 7. Show it as an example of a test scenario finding a real defect.
 
 ## 14b. Relation to the reference papers
 
-The seven papers the project builds on, verified, are listed in `docs/REFERENCES.md`.
+The ten papers the project builds on, verified, are listed in `docs/REFERENCES.md`.
 
 Our synopsis ("Battery Aware Multi Robot Using ROS 2") cited **Advaith P and Anuj Tiwari,
 "Battery-aware hierarchical task allocation in multi-robot systems for intelligent warehouse

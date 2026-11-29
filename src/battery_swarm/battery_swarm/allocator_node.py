@@ -1,4 +1,5 @@
 import random
+import time
 
 import rclpy
 from rclpy.node import Node
@@ -67,7 +68,7 @@ class AllocatorNode(Node):
         self.true_drain[m.id] = m.true_drain
         self.alloc.update_robot(RobotView(
             m.id, m.x, m.y, m.battery, m.state, m.workload, m.current_task_id,
-            m.carrying, m.eta, m.progress, m.task_kind, m.queued_task_id))
+            m.carrying, m.eta, m.progress, m.task_kind, m.queued_task_id), now=time.monotonic())
 
     def _on_done(self, m: TaskCompleted):
         self.alloc.on_completed(m.robot_id, m.task_id)
@@ -111,7 +112,9 @@ class AllocatorNode(Node):
         if self.auto_gen and random.random() < self.auto_rate * TICK * self.time_scale:
             self.alloc.add_task(**random_task(self.rng, self.cfg.map_width, self.cfg.map_height, self.bases))
 
+        lost = self.alloc.check_liveness(time.monotonic())   # wall clock: reports arrive at wall rate
         assignments, events = self.alloc.plan()
+        events = lost + events
         for a in assignments:
             self.assign_pub.publish(TaskAssignment(
                 robot_id=a.robot_id, task_id=a.task.id, x=a.task.x, y=a.task.y,

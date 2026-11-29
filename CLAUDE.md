@@ -33,14 +33,14 @@ src/battery_swarm/battery_swarm/
     dashboard_node.py           stdlib HTTP server + ROS client; JSON API
     web/index.html              single-file dashboard (vanilla JS, canvas)
 src/battery_swarm/launch/swarm.launch.py
-src/battery_swarm/test/test_core.py   49 tests (no ROS needed)
+src/battery_swarm/test/test_core.py   54 tests (no ROS needed)
 scripts/smoke_test.py, smoke.sh       end-to-end handoff test (needs the Docker image)
 scripts/compare_policies.py            ablation, 2 loads x 2 drain profiles, 95% CIs (headless, ~15 min)
 scripts/risk_calibration.py           does the risk gate keep its promise? (headless, ~5 min)
 scripts/separation_check.py           closest approach between robots on the live system
 docs/                           ALL documentation lives here
     STUDY_GUIDE.md              detailed explanation for studying/presenting (source of truth)
-    REFERENCES.md               the 7 papers the project builds on (verified) + other sources
+    REFERENCES.md               the 10 papers the project builds on (verified) + other sources
     presentation/               22-slide deck (.pptx, speaker notes) + build_deck.js that generates it
     paper/                      IEEE-format paper (.tex + .pdf), cites the same 7 papers
     results/                    raw outputs of compare_policies.py and risk_calibration.py
@@ -112,6 +112,11 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
 - **Retry guard:** a task remembers the battery at which a robot gave it back; that robot
   is skipped until it gains 10 %. Without this, refusals loop forever (this was a real bug,
   12,000+ handoffs in a stress run; regression test exists).
+- **Liveness** (`Allocator.check_liveness`, every tick, wall clock): a robot silent for
+  `robot_timeout` (3 s) is dropped and its tasks re-auctioned (it rejoins on its next report);
+  a task its robot hasn't reported as current/next for `assign_timeout` (2 s) is re-auctioned
+  (lost `/task_assignment`). Only robots reported via `update_robot(view, now)` are watched, so
+  the headless scripts are unaffected. Live check: `kill -9` of a working robot → task re-auctioned.
 - ROS interface: topics `/robot_states /task_assignment /task_completed /task_released
   /swarm_state /swarm_events /set_battery /sim_speed(latched)`; services `add_task`,
   `set_auto_gen`. Full table in `docs/STUDY_GUIDE.md` §8.
@@ -148,7 +153,7 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
   and its bays. Policy comparison: `scripts/compare_policies.py` (unaware vs aware, same seeds).
 - **Papers:** synopsis + Advaith & Tiwari ICC 2024 (B-HTA); mapping and honest differences
   (central allocator not peer bidding, no Nav2, no zones) are in STUDY_GUIDE §14b. The full,
-  verified reference list is `docs/REFERENCES.md` — keep it to these 7 papers unless asked.
+  verified reference list is `docs/REFERENCES.md` — keep it to these 10 papers unless asked.
 - Not implemented (stated limitations): walls/obstacles/aisles, global path planning, Gazebo
   physics, charger queues (bays = unlimited chargers), non-linear battery, decentralised bidding,
   persistence. Dashboard dev: the page is baked into the image — rebuild after editing `web/`.
@@ -204,8 +209,8 @@ Do not claim results the repo doesn't back (see "Verified" below).
 
 Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run the scripts to refresh).
 
-- 49 tests pass (energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
-  queueing, relays, drain learning, free-bay docking, collision avoidance, headless 18-robot swarm).
+- 54 tests pass (energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
+  queueing, relays, drain learning, free-bay docking, collision avoidance, liveness, headless 18-robot swarm).
 - **Risk gate keeps its promise** (`risk_calibration.py`, 5 seeds x 400 s): share of accepted
   missions ending in a low-battery give-back or death stays near or below ε for ε ≤ 0.05
   (default: 0.50 % at ε 0.01, 0.25 % at 0.001; demanding: 0.26 % at 0.01, 0 % at 0.001) and is

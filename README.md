@@ -25,7 +25,7 @@ into **planned relay legs**.
 | `scripts/risk_calibration.py`               | Checks the risk gate keeps its promise (bad-ending rate vs ε)                     |
 | `CLAUDE.md`                                 | Briefing for Claude Code sessions (architecture, commands, gotchas)                |
 | `docs/STUDY_GUIDE.md`                       | Detailed explanation of the design, maths, ROS interface and dashboard             |
-| `docs/REFERENCES.md`                        | The 7 papers the project builds on                                                 |
+| `docs/REFERENCES.md`                        | The 10 papers the project builds on                                                |
 | `docs/presentation/`                        | Presentation deck (22 slides, speaker notes) and the script that builds it         |
 | `docs/paper/`                               | IEEE-format paper (.tex + .pdf)                                                    |
 | `docs/results/`                             | Raw results of the policy comparison and risk calibration                          |
