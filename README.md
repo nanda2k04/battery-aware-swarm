@@ -109,7 +109,7 @@ PYTHONPATH=src/battery_swarm .venv/bin/python -m pytest src/battery_swarm/test
 - Robot: re-checks its remaining mission every tick with its *own* (unknown to
   the allocator) drain rate; aborts below a 5% safety floor.
 - A robot that gave a task back isn't re-offered it until it has gained 10% battery.
-- A robot that dies raises an alert; the worker collects it and presses **Picked up** on the dashboard.
+- A robot that dies raises a short pop-up; the worker collects it and presses **Picked up** in its row.
 - Idle robots park in a free charger, never in a walkway; under 35% (or 2 s idle below 80%) they go charge;
   they rejoin the pool at 80%.
 - Busy robots may claim one next task; their bid starts where the current task ends, after its ETA.

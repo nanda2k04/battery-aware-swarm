@@ -36,7 +36,7 @@ src/battery_swarm/battery_swarm/
     dashboard_node.py           stdlib HTTP server + ROS client; JSON API
     web/index.html              single-file dashboard (vanilla JS, canvas)
 src/battery_swarm/launch/swarm.launch.py
-src/battery_swarm/test/test_core.py   69 tests (no ROS needed)
+src/battery_swarm/test/test_core.py   70 tests (no ROS needed)
 scripts/smoke_test.py, smoke.sh       end-to-end handoff test (needs the Docker image)
 scripts/compare_policies.py            ablation, 2 loads x 2 drain profiles, 95% CIs (headless, ~2 min on 8 cores)
 scripts/risk_calibration.py           does the risk gate keep its promise? (headless, ~1.5 min)
@@ -86,7 +86,7 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
   taken one (`WAIT_RADIUS`), whose robot gives way once charged (`_yield_bay`). **Idle robots never
   stand in a walkway:** they drive to a free bay (`_seek_bay`) and stay assignable on the way.
   8 rack rows per block (30 wide), 9 aisles 80 wide,
-  **one-way, alternating** (`AISLE_DIR`; two-way jammed at the ends and stranded robots). Routes =
+  **one-way, alternating** (`AISLE_DIR`; two-way jammed at the ends and stranded robots); reversing ≤60 is allowed (`REVERSE`). Routes =
   polylines through aisle ends with 20-unit approach points (`Warehouse.route/_walk`, both overall
   directions tried, cached `dist`). **All travel costs use `EnergyModel.dist` = route length.**
   Racks are solid in the local planner (`penetration`). Robots recompute the route every step
@@ -135,7 +135,7 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
   even a full idle robot can't take is split into relay legs (`_try_relay`).
   A robot silent for 5 s is dropped and its work re-auctioned (`drop_robot`, `ROBOT_TIMEOUT` in
   `allocator_node`); a give-back from a robot that no longer owns the task is ignored.
-- **Dead robot:** alert (event kind `pickup`, Robots tile); a worker collects it and presses *Picked up*
+- **Dead robot:** 4 s pop-up + event kind `pickup`; a worker collects it and presses *Picked up* in its table row
   (`/robot_pickup` → `RobotModel.recover`: closest free charger). Until then it is an obstacle.
 - **Retry guard:** a task remembers the battery at which a robot gave it back; that robot
   is skipped until it gains 10 %. Without this, refusals loop forever (this was a real bug,
@@ -234,20 +234,20 @@ Do not claim results the repo doesn't back (see "Verified" below).
 
 Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run the scripts to refresh).
 
-- 69 tests pass (message traffic; dead-robot pickup; late give-backs / silent robots; idle parking / charger choice / lost assignments; code-review regressions; one robot per charger; opportunity charging; warehouse routing/one-way/snap/zones/swarm; energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
+- 70 tests pass (message traffic; dead-robot pickup; late give-backs / silent robots; idle parking / charger choice / lost assignments; code-review regressions; one robot per charger; opportunity charging; warehouse routing/one-way/snap/zones/swarm; energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
   queueing, relays, drain learning, collision avoidance, headless 18-robot swarm).
 - **Risk gate calibration** (`risk_calibration.py`, warehouse, 3 seeds × 400 s, saturated): share of
-  accepted missions ending in a low-battery give-back or death (an upper bound). Kept at ε ≥ 0.05
-  (default 2.0 %, demanding 2.6 % at 0.05). **Not kept at the default ε = 0.01: 1.8 % / 2.2 %**, and
-  0.001 hardly helps (1.6 % / 2.2 %); probably aisle congestion the model leaves out (cause not
-  measured; 0.5 % before the warehouse). Never say the gate keeps its 1 % promise. Refusals 45 → 0.2 %.
+  accepted missions ending in a low-battery give-back or death (an upper bound). At ε = 0.01: default
+  0.63 % (kept), demanding 1.41 % (slightly above, 13 of 922). Was 1.8 / 2.2 % until robots could
+  reverse in an aisle: with robots ignoring each other it was 0.04 %, and 85 % of bad ends followed a
+  one-step jump in the remaining route. Refusals 40 → 0.3 % from ε 0.2 to 0.001.
 - **Ablation** (`compare_policies.py`, warehouse, 5 seeds × 400 s, 18 robots, ± 95 % CI, paired vs fixed 20 %):
-  - Saturated, default drain: fixed 248 jobs / 51 handoffs → risk gate 260 (+12 ± 17, noise) / 4.6 →
-    + finish-time 331 (**+27 % over the gate**) / 18. Fixed with the same extras: 294 / 346 handoffs.
-  - Saturated, demanding: fixed 201 / 194 → risk gate **255 (+54 ± 9)** / 14, lost 1.2 → 0.2 robots.
-  - Drain learning and the oracle: no measurable difference in jobs (334, 330 vs 331) or handoffs.
-  - Relays cost capacity: full system 239 vs gate alone 255 (saturated demanding); equal at normal load.
-  - Battery-unaware loses 15.8/18 robots (default) and 17.4/18 (demanding).
+  - Saturated, default drain: fixed 253 jobs / 51 handoffs → risk gate 261 (+8 ± 12, noise) / 3.6 →
+    + finish-time 355 (**+36 % over the gate**) / 12. Fixed with the same extras: 311 / 321 handoffs.
+  - Saturated, demanding: fixed 226 / 186 → risk gate **292 (+66 ± 11)** / 2.8, lost 0.6 → 0 robots.
+  - Drain learning and the oracle: no measurable gain (344, 344 vs 355).
+  - Relays cost capacity: full system 264 vs gate alone 292 (saturated demanding); equal at normal load.
+  - Battery-unaware loses 16.0/18 robots (default) and 17.6/18 (demanding).
 - **Message traffic** (live, 3×, mains power): 20 Hz from all → 20 Hz moving / 2 Hz still: 360 → 207
   messages/s, CPU 346 → 207 %, closest approach 16.1 → 18.0 units (13 vs 8 of ~69k samples below 26).
 - Smoke test PASS after every change (latest, warehouse: R11 gave back T22, R6 completed it; 18 robots seen).

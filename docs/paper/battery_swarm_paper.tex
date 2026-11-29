@@ -36,13 +36,12 @@ before its point of no return, setting down any load so another robot can carry 
 Busy robots may claim their next task by bidding with their finish time, and
 transports too long for any robot are split into planned relay legs. In a seeded
 ablation on a warehouse floor with one-way aisles (5 runs of 400\,s per arm, 95\%
-confidence intervals) the risk-bounded gate cut give-backs from 194 to 14 per run under
-demanding drain while completing $54\pm9$ more jobs than a fixed 20\% reserve, and
-finish-time bidding raised saturated throughput by 27\% over the gate alone. A
-calibration test shows the limit of the approach: the measured rate of missions ending
-badly stayed below $\varepsilon$ for $\varepsilon\ge0.05$, but was about 2\% at the
-default $\varepsilon=1\%$. All decision logic sits in a ROS-free core
-verified by 69 automated tests, and a live dashboard shows the fleet.
+confidence intervals) the risk-bounded gate cut give-backs from 186 to 3 per run under
+demanding drain while completing $66\pm11$ more jobs than a fixed 20\% reserve, and
+finish-time bidding raised saturated throughput by 36\% over the gate alone. At the
+default $\varepsilon=1\%$ the measured rate of missions ending badly was 0.6\% at default
+drain and 1.4\% under demanding drain. All decision logic sits in a ROS-free core
+verified by 70 automated tests, and a live dashboard shows the fleet.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -336,7 +335,8 @@ spirit of the dynamic window approach; reciprocal velocity-obstacle methods such
 ORCA are the principled alternative. Racks are treated as solid, and a robot recomputes
 its aisle route every step. A robot charges or parks at the nearest free charger its
 battery can reach; only if none is in reach does it wait beside a taken one, whose robot
-gives way once charged. Idle robots also park in chargers: in one live run two idle
+gives way once charged. A robot may reverse up to 60 units in its own aisle: nudged just
+past its target it otherwise had to loop round the next one. Idle robots also park in chargers: in one live run two idle
 robots, left where their last tasks ended, sealed a one-way aisle so loads were carried
 in, abandoned and re-auctioned again and again (981 give-backs in that run). Charger placement matters: moving the 24
 chargers from the back wall to the work cut the time spent driving to them from
@@ -379,21 +379,21 @@ difference in jobs vs.\ fixed 20\%, 95\% CI).}
 \toprule
 Load / drain & Policy & Jobs & $\Delta$ & Handoffs & p90 s\\
 \midrule
-Sat. / default & fixed 20\%            & 248 & --           & 51  & 113\\
-               & risk gate             & 260 & $+12\pm17$   & 4.6 & 99\\
-               & + finish-time bids    & 331 & $+83\pm14$   & 18  & 91\\
-               & + drain learning      & 334 & $+86\pm18$   & 27  & 92\\
-               & oracle drains         & 330 & $+82\pm11$   & 12  & 95\\
-               & fixed + same extras   & 294 & $+46\pm25$   & 346 & 100\\
-               & battery-unaware       & 100 & $-149\pm34$  & 14  & 84\\
+Sat. / default & fixed 20\%            & 253 & --           & 51  & 106\\
+               & risk gate             & 261 & $+8\pm12$    & 3.6 & 103\\
+               & + finish-time bids    & 355 & $+102\pm11$  & 12  & 74\\
+               & + drain learning      & 344 & $+91\pm11$   & 10  & 81\\
+               & oracle drains         & 344 & $+90\pm7$    & 9.0 & 86\\
+               & fixed + same extras   & 311 & $+58\pm11$   & 321 & 97\\
+               & battery-unaware       & 94  & $-159\pm12$  & 14  & 70\\
 \midrule
-Sat. / demand. & fixed 20\%            & 201 & --           & 194 & 130\\
-               & risk gate             & 255 & $+54\pm9$    & 14  & 119\\
-               & full system           & 239 & $+38\pm16$   & 7.2 & 131\\
+Sat. / demand. & fixed 20\%            & 226 & --           & 186 & 125\\
+               & risk gate             & 292 & $+66\pm11$   & 2.8 & 87\\
+               & full system           & 264 & $+38\pm19$   & 5.4 & 120\\
 \midrule
-Normal / dem.  & fixed 20\%            & 147 & --           & 180 & 44\\
-               & risk gate             & 148 & $+2\pm10$    & 2.0 & 26\\
-               & full system           & 148 & $+1\pm11$    & 5.0 & 71\\
+Normal / dem.  & fixed 20\%            & 150 & --           & 189 & 33\\
+               & risk gate             & 149 & $-1\pm5$     & 1.2 & 24\\
+               & full system           & 153 & $+3\pm12$    & 4.4 & 73\\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -406,28 +406,28 @@ Normal / dem.  & fixed 20\%            & 147 & --           & 180 & 44\\
   ybar, bar width=10pt,
   symbolic x coords={fixed 20\%,risk gate,+ finish-time,+ learning,oracle},
   xtick=data, x tick label style={font=\scriptsize},
-  ymin=0, ymax=380, ylabel={Jobs completed}, ylabel style={font=\scriptsize},
+  ymin=0, ymax=400, ylabel={Jobs completed}, ylabel style={font=\scriptsize},
   tick label style={font=\scriptsize},
   nodes near coords, nodes near coords style={font=\tiny},
   enlarge x limits=0.14,
   axis y line*=left, axis x line*=bottom]
-\addplot[fill=blue!35] coordinates {(fixed 20\%,248) (risk gate,260)
-  (+ finish-time,331) (+ learning,334) (oracle,330)};
+\addplot[fill=blue!35] coordinates {(fixed 20\%,253) (risk gate,261)
+  (+ finish-time,355) (+ learning,344) (oracle,344)};
 \end{axis}
 \end{tikzpicture}
 \caption{Jobs completed per 400\,s run at saturated load, default drain. Handoffs per
-run: 51, 4.6, 18, 27 and 12.}
+run: 51, 3.6, 12, 10 and 9.}
 \label{fig:ablation}
 \end{figure}
 
-\emph{Inference:} the gate's clearest effect is on give-backs (51$\to$4.6 and
-194$\to$14): it stops approving long missions a robot will abandon. At demanding drain it
-also completes 27\% more jobs and loses 0.2 instead of 1.2 robots per run; at default
-drain its gain in jobs ($+12\pm17$) is within noise. Finish-time bids give the largest
-single gain at default drain, 260$\to$331 jobs ($+27\%$): a nearly free robot beside a
+\emph{Inference:} the gate's clearest effect is on give-backs (51$\to$3.6 and
+186$\to$2.8): it stops approving long missions a robot will abandon. At demanding drain it
+also completes 29\% more jobs and loses 0 instead of 0.6 robots per run; at default
+drain its gain in jobs ($+8\pm12$) is within noise. Finish-time bids give the largest
+single gain at default drain, 261$\to$355 jobs ($+36\%$): a nearly free robot beside a
 task beats calling an idle one from across the map. The legacy gate given the same extras
-reaches 294 jobs with 346 give-backs. The battery-unaware baseline loses 15.8 of 18
-robots at default drain and 17.4 at demanding drain.
+reaches 311 jobs with 321 give-backs. The battery-unaware baseline loses 16.0 of 18
+robots at default drain and 17.6 at demanding drain.
 
 Drain learning makes no measurable difference here, in jobs or give-backs, and neither
 does an allocator told the true drains: knowing each robot's drain is not the bottleneck
@@ -435,8 +435,8 @@ at these settings.
 
 Planned relays are a trade-off. They let long transports be served under demanding drain
 (109 splits per saturated run), but each leg repeats loading and unloading, so the full
-system completes fewer jobs than the gate alone (239 against 255) and its tail service
-time at normal load is longer (71 against 26\,s).
+system completes fewer jobs than the gate alone (264 against 292) and its tail service
+time at normal load is longer (73 against 24\,s).
 
 \subsection{Does the Gate Keep Its Promise?}
 
@@ -454,21 +454,23 @@ violations since robots abort before reaching the floor (Table~\ref{tab:calib}).
 \toprule
 $\varepsilon$ & Default & Demanding & Robot refusals (default)\\
 \midrule
-0.20  & 3.20\% & 5.42\% & 45.2\%\\
-0.10  & 2.04\% & 3.85\% & 30.6\%\\
-0.05  & 2.04\% & 2.59\% & 19.2\%\\
-0.01  & 1.82\% & 2.17\% & 6.5\%\\
-0.001 & 1.55\% & 2.21\% & 0.2\%\\
+0.20  & 1.09\% & 3.98\% & 39.9\%\\
+0.10  & 1.25\% & 2.09\% & 23.4\%\\
+0.05  & 1.26\% & 1.71\% & 13.6\%\\
+0.01  & 0.63\% & 1.41\% & 1.6\%\\
+0.001 & 0.18\% & 0.83\% & 0.3\%\\
 \bottomrule
 \end{tabular}
 \end{table}
 
-For $\varepsilon\ge0.05$ the measured rate stays below $\varepsilon$, but at the default
-$\varepsilon=0.01$ it is 1.8\% and 2.2\%, above the promise. Tightening to 0.001 hardly
-helps, which suggests the rest is not drain uncertainty but costs the model leaves out,
-such as queues and detours in the aisles; we have not measured that cause. On an earlier
-version of the simulation without racks or aisles the same test gave 0.5\%. The refusal
-column shows the plan-versus-execution gap closing as the gate tightens.
+At the default $\varepsilon=0.01$ the measured rate is 0.63\% at default drain, within
+the promise, and 1.41\% under demanding drain, slightly above it (13 of 922 missions); at
+0.001 it is exceeded. An earlier version of the routing measured 1.8\% and 2.2\%. A
+controlled test found the cause: with robots ignoring each other the rate fell to 0.04\%,
+and in 85\% of bad endings the remaining route had jumped in a single step, because a
+robot pushed just past its target in a one-way aisle had to loop round the next one.
+Allowing a short reverse removed most of it. The refusal column shows the
+plan-versus-execution gap closing as the gate tightens.
 
 \subsection{End-to-End Handoff, Separation and Live Operation}
 
@@ -486,13 +488,13 @@ all 18 robots parked within 39\,s.
 
 \subsection{Verification and Limitations}
 
-The ROS-free core is covered by 69 automated tests: energy (return and loaded legs),
+The ROS-free core is covered by 70 automated tests: energy (return and loaded legs),
 task kinds and the transport cycle, set-down and carry-on, robot behaviour, allocator
 behaviour and the retry guard, the risk gate, finish-time bids, relays, drain learning,
 warehouse routing, charger choice and parking, lost and late messages, collision
 avoidance and full 18-robot runs. The model is a simulation: battery is linear, relays
 use equal route shares, $\varepsilon$ is a per-mission model probability under a normal
-approximation and is exceeded at 1\% as shown above, robots wait rather than reroute, so
+approximation and is slightly exceeded under demanding drain, robots wait rather than reroute, so
 a dead robot can block an aisle until it is collected, and runs are short (400\,s).
 
 \section{Conclusion}
@@ -501,9 +503,9 @@ We built and evaluated an 18-robot battery-aware warehouse swarm on ROS~2 in whi
 robot is admitted to a task only when its probability of ending the mission below a
 5\% floor, including the trip to a charger, is modelled as at most 1\%, using a drain estimate
 learned per robot. The gate removed most give-backs and, under demanding drain, raised
-throughput by 27\% over a fixed reserve; finish-time bids added 27\% more jobs at default
-drain. Its measured failure rate stayed below $\varepsilon$ only for $\varepsilon\ge0.05$
-and was about 2\% at $\varepsilon=1\%$. Learning did not change the results, and planned
+throughput by 29\% over a fixed reserve; finish-time bids added 36\% more jobs at default
+drain. At $\varepsilon=1\%$ its measured failure rate was 0.6\% (default) and 1.4\%
+(demanding). Learning did not change the results, and planned
 relays traded throughput for serving long transports; we report these plainly.
 
 \textbf{Challenges:} the gap between a nominal estimate and a private drain first

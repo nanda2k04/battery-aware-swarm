@@ -309,7 +309,7 @@ const label = (s, t, x, y, w, h, color, o = {}) => s.addText(t, { x, y, w, h, fo
   title(s, 'Handoff: the task, and its load, survive');
   panel(s, 0.5, 1.3, 3.7, 3.5);
   s.addText('Without battery awareness', { x: 0.7, y: 1.4, w: 3.3, h: 0.4, fontSize: 18, bold: true, color: C.accent4, margin: 0, isTextBox: true });
-  s.addText(bullets(['Nearest robot is sent, battery 22%', 'Battery hits 0 far from a charger', 'Robot is stranded, task is lost', 'Demanding drain: 17 of 18 robots lost']),
+  s.addText(bullets(['Nearest robot is sent, battery 22%', 'Battery hits 0 far from a charger', 'Robot is stranded, task is lost', 'Demanding drain: 17 to 18 of 18 robots lost']),
     { x: 0.7, y: 1.9, w: 3.3, h: 2.6, fontSize: 15, color: C.text1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 8 });
   panel(s, 4.5, 1.3, 5.0, 3.5, C.accent1);
   s.addText('With it (this project)', { x: 4.7, y: 1.4, w: 4.6, h: 0.4, fontSize: 18, bold: true, color: C.background1, margin: 0, isTextBox: true });
@@ -318,7 +318,7 @@ const label = (s, t, x, y, w, h, color, o = {}) => s.addText(t, { x, y, w, h, fo
     'T34 now starts where the load lies; R15 is skipped until it gains 10%',
     'Next auction: R2 picks the load up and finishes the delivery']),
     { x: 4.7, y: 1.9, w: 4.6, h: 2.8, fontSize: 15, color: C.background1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 8 });
-  s.addNotes('The main demo, taken from a live run. In the dashboard: select a robot that is carrying a load, force its battery to 8%, apply. The event log shows the handoff with where the load was set down, and the next robot needs only the remaining part of the route. Without battery awareness, the comparison runs lose 17.4 of 18 robots on average under demanding drain (15.8 at default drain).');
+  s.addNotes('The main demo, taken from a live run. In the dashboard: select a robot that is carrying a load, force its battery to 8%, apply. The event log shows the handoff with where the load was set down, and the next robot needs only the remaining part of the route. Without battery awareness, the comparison runs lose 17.6 of 18 robots on average under demanding drain (16.0 at default drain).');
 
   s = pres.addSlide({ masterName: 'LIGHT', sectionTitle: 'The key behaviour' });
   title(s, 'The allocator: a risk-gated auction');
@@ -337,7 +337,7 @@ const label = (s, t, x, y, w, h, color, o = {}) => s.addText(t, { x, y, w, h, fo
 
   s = pres.addSlide({ masterName: 'LIGHT', sectionTitle: 'The key behaviour' });
   title(s, 'Three extensions on top of the gate');
-  [[ic.clock, C.accent3, 'Finish-time bids', 'A robot finishing in 2 s next to a task can claim it as its next job, instead of calling an idle robot from across the map. The battery check covers both missions.', 'Biggest single gain: +27% jobs'],
+  [[ic.clock, C.accent3, 'Finish-time bids', 'A robot finishing in 2 s next to a task can claim it as its next job, instead of calling an idle robot from across the map. The battery check covers both missions.', 'Biggest single gain: +36% jobs'],
    [ic.route, C.accent2, 'Planned relays', 'A transport too long for any robot is split into 2–4 legs that each pass the gate. A leg waits until the previous one delivers the load.', 'Serves every job, at some cost'],
    [ic.brain, C.accent1, 'Drain learning', 'After each mission the allocator compares battery used with the estimate and updates that robot\'s belief (a Bayesian update).', 'Learns the true drain; no extra jobs here'],
   ].forEach((c, i) => {
@@ -408,7 +408,7 @@ const label = (s, t, x, y, w, h, color, o = {}) => s.addText(t, { x, y, w, h, fo
    [ic.eye, C.accent5, 'Smooth and honest', 'Interpolated motion; live / stale indicator'],
    [ic.brain, C.accent1, 'Learned drain', 'Each robot\'s learned drain next to its true value'],
    [ic.plus, C.accent3, 'Add task', 'Pick a kind, place it on the map; or auto tasks'],
-   [ic.batt, C.accent4, 'Force battery, Picked up', 'Set a robot to 8% to demo a handoff; collect a dead robot'],
+   [ic.batt, C.accent4, 'Force battery, Picked up', 'Set a robot to 8% to demo a handoff; collect a dead robot in its row'],
   ].forEach((f, i) => {
     const col = i % 2, row = Math.floor(i / 2);
     const x = 0.5 + col * 4.6, y = 1.3 + row * 0.95;
@@ -422,7 +422,7 @@ const label = (s, t, x, y, w, h, color, o = {}) => s.addText(t, { x, y, w, h, fo
   pres.addSection({ title: 'Proof' });
   s = pres.addSlide({ masterName: 'LIGHT', sectionTitle: 'Proof' });
   title(s, 'What has been verified');
-  [['69', 'automated tests (no ROS needed)', C.accent1], ['18', 'live ROS 2 robot nodes', C.accent3], ['PASS', 'end-to-end handoff after every change', C.accent5], ['5 × 15', 'seeded runs: 5 seeds, 15 policy arms', C.accent2]].forEach((t, i) => {
+  [['70', 'automated tests (no ROS needed)', C.accent1], ['18', 'live ROS 2 robot nodes', C.accent3], ['PASS', 'end-to-end handoff after every change', C.accent5], ['5 × 15', 'seeded runs: 5 seeds, 15 policy arms', C.accent2]].forEach((t, i) => {
     const x = 0.5 + i * 2.3;
     panel(s, x, 1.4, 2.1, 1.9);
     s.addText(t[0], { x, y: 1.55, w: 2.1, h: 0.9, align: 'center', fontSize: 40, bold: true, color: t[2], margin: 0, isTextBox: true, fontFace: 'Cambria' });
@@ -439,47 +439,47 @@ const label = (s, t, x, y, w, h, color, o = {}) => s.addText(t, { x, y, w, h, fo
   s = pres.addSlide({ masterName: 'LIGHT', sectionTitle: 'Proof' });
   title(s, 'What each part buys');
   s.addChart(pres.ChartType.bar, [
-    { name: 'Jobs completed', labels: ['Fixed 20%', 'Risk gate', '+ finish-time', '+ learning', 'Oracle'], values: [248, 260, 331, 334, 330] },
+    { name: 'Jobs completed', labels: ['Fixed 20%', 'Risk gate', '+ finish-time', '+ learning', 'Oracle'], values: [253, 261, 355, 344, 344] },
   ], { x: 0.4, y: 1.2, w: 5.4, h: 3.75, barDir: 'col', chartColors: [HEX.accent1],
     showTitle: true, title: 'Jobs per 400 s run, saturated load, default drain', titleFontSize: 13, titleColor: HEX.dk1, titleFontFace: '+mn-lt',
     showValue: true, dataLabelPosition: 'outEnd', dataLabelFontSize: 11, dataLabelColor: HEX.dk1, dataLabelFontFace: '+mn-lt',
     showLegend: false, catAxisLabelColor: HEX.accent6, valAxisLabelColor: HEX.accent6, catAxisLabelFontSize: 11, valAxisLabelFontSize: 11,
-    catAxisLabelFontFace: '+mn-lt', valAxisLabelFontFace: '+mn-lt', valAxisMinVal: 0, valAxisMaxVal: 380,
+    catAxisLabelFontFace: '+mn-lt', valAxisLabelFontFace: '+mn-lt', valAxisMinVal: 0, valAxisMaxVal: 400,
     valGridLine: { color: 'DDE3E6', size: 0.5 }, catGridLine: { style: 'none' } });
   s.addTable([
     [th('Saturated', { fontSize: 12 }), th('Fixed', { fontSize: 12, align: 'center' }), th('Risk gate', { fontSize: 12, align: 'center' })],
-    [td('Handoffs, default'), td('51', { align: 'center' }), td('4.6', { align: 'center', bold: true })],
-    [td('Handoffs, demanding'), td('194', { align: 'center' }), td('14', { align: 'center', bold: true })],
-    [td('Jobs, demanding'), td('201', { align: 'center' }), td('255 (+54)', { align: 'center', bold: true })],
+    [td('Handoffs, default'), td('51', { align: 'center' }), td('3.6', { align: 'center', bold: true })],
+    [td('Handoffs, demanding'), td('186', { align: 'center' }), td('2.8', { align: 'center', bold: true })],
+    [td('Jobs, demanding'), td('226', { align: 'center' }), td('292 (+66)', { align: 'center', bold: true })],
   ], tableOpts(6.1, 1.35, 3.4, [1.75, 0.7, 0.95], 0.4));
-  s.addText(bullets(['Finish-time bids: 260 → 331 jobs (+27%)', 'Gate alone, default drain: +12 ± 17, within noise; its gain is fewer handoffs', 'Learning: no measurable change']),
+  s.addText(bullets(['Finish-time bids: 261 → 355 jobs (+36%)', 'Gate alone, default drain: +8 ± 12, within noise; its gain is fewer handoffs', 'Learning: no measurable change']),
     { x: 6.1, y: 3.2, w: 3.4, h: 1.6, fontSize: 13, color: C.text1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 6 });
-  s.addNotes('Saturated load means more tasks than the fleet can do, so it measures capacity. 5 seeds of 400 s on the warehouse floor, 95% confidence intervals. The risk gate alone adds 12 plus or minus 17 jobs at default drain, which is within noise, but cuts handoffs from 51 to 4.6; at demanding drain it adds 54 plus or minus 9 jobs and cuts handoffs from 194 to 14. Finish-time bids are the biggest gain: 260 to 331 jobs. The fixed rule given the same extras reaches 294, with 346 handoffs. Drain learning makes no measurable difference here, and neither does an allocator told the true drains, so knowing the drain is not the bottleneck. Relays cost capacity: the full system completes 239 jobs at demanding drain against 255 for the gate alone. Raw numbers in docs/results/ablation.txt.');
+  s.addNotes('Saturated load means more tasks than the fleet can do, so it measures capacity. 5 seeds of 400 s on the warehouse floor, 95% confidence intervals. The risk gate alone adds 8 plus or minus 12 jobs at default drain, which is within noise, but cuts handoffs from 51 to 3.6; at demanding drain it adds 66 plus or minus 11 jobs and cuts handoffs from 186 to 2.8. Finish-time bids are the biggest gain: 261 to 355 jobs. The fixed rule given the same extras reaches 311, with 321 handoffs. Drain learning adds nothing measurable (344 against 355, overlapping intervals), and neither does an allocator told the true drains, so knowing the drain is not the bottleneck. Relays cost capacity: the full system completes 264 jobs at demanding drain against 292 for the gate alone. Raw numbers in docs/results/ablation.txt.');
 
   s = pres.addSlide({ masterName: 'LIGHT', sectionTitle: 'Proof' });
   title(s, 'Does the gate keep its promise?');
   s.addTable([
     [th('Promise ε', { align: 'center' }), th('Default drain', { align: 'center' }), th('Demanding drain', { align: 'center' }), th('Robot refusals', { align: 'center' })],
-    [td('20%', { align: 'center' }), td('3.20%', { align: 'center' }), td('5.42%', { align: 'center' }), td('45.2%', { align: 'center' })],
-    [td('10%', { align: 'center' }), td('2.04%', { align: 'center' }), td('3.85%', { align: 'center' }), td('30.6%', { align: 'center' })],
-    [td('5%', { align: 'center' }), td('2.04%', { align: 'center' }), td('2.59%', { align: 'center' }), td('19.2%', { align: 'center' })],
-    [td('1%', { align: 'center', bold: true }), td('1.82%', { align: 'center', bold: true }), td('2.17%', { align: 'center', bold: true }), td('6.5%', { align: 'center', bold: true })],
-    [td('0.1%', { align: 'center' }), td('1.55%', { align: 'center' }), td('2.21%', { align: 'center' }), td('0.2%', { align: 'center' })],
+    [td('20%', { align: 'center' }), td('1.09%', { align: 'center' }), td('3.98%', { align: 'center' }), td('39.9%', { align: 'center' })],
+    [td('10%', { align: 'center' }), td('1.25%', { align: 'center' }), td('2.09%', { align: 'center' }), td('23.4%', { align: 'center' })],
+    [td('5%', { align: 'center' }), td('1.26%', { align: 'center' }), td('1.71%', { align: 'center' }), td('13.6%', { align: 'center' })],
+    [td('1%', { align: 'center', bold: true }), td('0.63%', { align: 'center', bold: true }), td('1.41%', { align: 'center', bold: true }), td('1.6%', { align: 'center', bold: true })],
+    [td('0.1%', { align: 'center' }), td('0.18%', { align: 'center' }), td('0.83%', { align: 'center' }), td('0.3%', { align: 'center' })],
   ], tableOpts(0.5, 1.3, 5.6, [1.2, 1.5, 1.6, 1.3], 0.42));
   s.addText('Share of accepted missions that ended in a low-battery give-back or a dead robot (3 seeds × 400 s, saturated load; refusals at default drain).', { x: 0.5, y: 3.95, w: 5.6, h: 0.6, fontSize: 12, color: C.accent6, margin: 0, isTextBox: true, valign: 'top' });
   panel(s, 6.4, 1.3, 3.1, 2.75);
-  s.addText(bullets(['Kept at 5% and looser', 'Not kept at 1%: 1.8–2.2% measured, probably from aisle congestion the model leaves out', 'An upper bound: robots give up before they reach 5%']),
+  s.addText(bullets(['Kept at 1% under default drain (0.63%)', 'Slightly above 1% under demanding drain (1.41%)', 'Was 1.8–2.2% until robots could reverse a little in an aisle', 'An upper bound: robots give up before they reach 5%']),
     { x: 6.6, y: 1.45, w: 2.75, h: 3.0, fontSize: 13, color: C.text1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 8 });
-  s.addNotes('This checks the novelty directly. For each epsilon we count, over every mission robots accepted, those that ended in a low-battery give-back or a dead robot. That is an upper bound on real violations, because robots abort before they reach the floor. The promise is kept at 5% and looser, but not at the default 1%: 1.8% at default drain and 2.2% at demanding drain. Tightening to 0.1% hardly helps, so the rest is probably not drain uncertainty but things the model leaves out, such as queues and detours in the aisles; that cause has not been measured. On the earlier open floor the same test gave 0.5%. Say this before an examiner asks. Raw numbers in docs/results/calibration.txt.');
+  s.addNotes('This checks the novelty directly. For each epsilon we count, over every mission robots accepted, those that ended in a low-battery give-back or a dead robot: an upper bound on real violations, because robots abort before they reach the floor. At the default 1%: 0.63% at default drain, kept; 1.41% at demanding drain, slightly above (13 of 922 missions). At 0.1% it is exceeded (0.18% and 0.83%). The first warehouse version measured 1.8% and 2.2%. A controlled test found why: with robots ignoring each other it fell to 0.04%, and in 85% of bad endings the remaining route had jumped in one step. A robot nudged just past its target in a one-way aisle had to loop round the next one. Letting it reverse up to 60 units fixed most of it. Raw numbers in docs/results/calibration.txt.');
 
   s = pres.addSlide({ masterName: 'DARK', sectionTitle: 'Proof' });
   title(s, 'Limits and next steps', true);
   s.addText('Limits', { x: 0.5, y: 1.3, w: 4.2, h: 0.4, fontSize: 20, bold: true, color: C.accent2, margin: 0, isTextBox: true });
-  s.addText(bullets(['The 1% promise is exceeded (about 2% measured)', 'No rerouting: a dead robot can block an aisle until collected', 'Greedy central auction; a single point of failure',
+  s.addText(bullets(['1% promise slightly exceeded under demanding drain (1.4%)', 'No rerouting: a dead robot can block an aisle until collected', 'Greedy central auction; a single point of failure',
     'Relays cost capacity; learning adds no throughput yet', 'Simulation only; linear battery model']),
     { x: 0.5, y: 1.8, w: 4.2, h: 3.0, fontSize: 15, color: C.background1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 8 });
   s.addText('Next', { x: 5.2, y: 1.3, w: 4.3, h: 0.4, fontSize: 20, bold: true, color: C.accent1, margin: 0, isTextBox: true });
-  s.addText(bullets(['Chargers with queues; bid on expected wait', 'Add aisle congestion to the risk gate', 'Relay points at chargers, not equal legs',
+  s.addText(bullets(['Chargers with queues; bid on expected wait', 'Account for congestion in the risk gate', 'Relay points at chargers, not equal legs',
     'Robot state timeline and replay on the dashboard', 'Gazebo / Nav2, then real robots']),
     { x: 5.2, y: 1.8, w: 4.3, h: 3.0, fontSize: 15, color: C.background1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 8 });
   s.addNotes('Be upfront: these are replaceable layers, and the decision logic in core can sit on top of a physics simulator unchanged. The next steps are listed in the study guide, section 13.');
