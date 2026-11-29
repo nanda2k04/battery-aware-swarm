@@ -12,6 +12,7 @@ import random
 from typing import Dict, Optional, Sequence, Tuple
 
 from .config import DEFAULT_BASES
+from .layout import SHELF_CLEAR, Rect, inside
 
 PICK = 'pick'
 TRANSPORT = 'transport'
@@ -46,25 +47,28 @@ def kind_of(name: Optional[str]) -> TaskKind:
 
 
 def _point(rng: random.Random, width: float, height: float,
-           bases: Sequence[Tuple[float, float]]) -> Tuple[float, float]:
+           bases: Sequence[Tuple[float, float]], obstacles: Sequence[Rect] = ()) -> Tuple[float, float]:
     """A storage-area point: inside the map margin and outside every charging pad,
-    so work never happens among parked, charging robots."""
+    so work never happens among parked, charging robots; with `obstacles` (shelves),
+    at least SHELF_CLEAR from each one -- in the aisle, at the pick face."""
     while True:
         x, y = rng.uniform(EDGE, width - EDGE), rng.uniform(EDGE, height - EDGE)
-        if all(math.hypot(x - bx, y - by) >= PAD_CLEAR for bx, by in bases):
+        if all(math.hypot(x - bx, y - by) >= PAD_CLEAR for bx, by in bases) \
+                and not inside(x, y, obstacles, SHELF_CLEAR):
             return x, y
 
 
 def random_task(rng: random.Random, width: float = 1000.0, height: float = 600.0,
-                bases: Sequence[Tuple[float, float]] = DEFAULT_BASES) -> dict:
+                bases: Sequence[Tuple[float, float]] = DEFAULT_BASES,
+                obstacles: Sequence[Rect] = ()) -> dict:
     """One random task, drawn from the kind mix: keyword arguments for Allocator.add_task."""
     names = list(KINDS)
     kind = KINDS[rng.choices(names, weights=[KINDS[n].weight for n in names])[0]]
-    x, y = _point(rng, width, height, bases)
+    x, y = _point(rng, width, height, bases, obstacles)
     drop = None
     if kind.two_point:
         while True:
-            dx, dy = _point(rng, width, height, bases)
+            dx, dy = _point(rng, width, height, bases, obstacles)
             if math.hypot(dx - x, dy - y) >= MIN_TRANSPORT:
                 drop = (dx, dy)
                 break

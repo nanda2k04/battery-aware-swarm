@@ -15,7 +15,8 @@ import random
 from typing import List, Optional, Sequence, Tuple
 
 from .config import SwarmConfig
-from .energy import BAYS_PER_BASE, EnergyModel, Point, bay_point, distance
+from .energy import BAYS_PER_BASE, GOLDEN_ANGLE, EnergyModel, Point, bay_point, distance
+from .tasks import EDGE
 
 IDLE = 'IDLE'
 EXECUTING = 'EXECUTING'
@@ -32,6 +33,9 @@ RobotEvent = Tuple[str, int, str, Optional[Tuple[float, float]]]
 
 STALL_WINDOW = 12   # recent moves examined for dithering
 STALL_HOLD = 4.0    # simulated seconds to wait before trying again
+PARK_R = 80.0       # limited chargers: queue/parking ring around a base, outside the inner chargers
+CHARGER_ZONE = 50.0 # ...and nobody waits closer than this to a base centre (the chargers are inside)
+NAV_GIVE_UP = 3     # external navigation: failures on a task point before giving the task back
 
 
 @dataclass
@@ -101,10 +105,24 @@ class RobotModel:
         self.bay: Optional[Point] = own if d_own <= self.arrive_tol else None  # bay we are parked in
         self._retarget = 0.0                        # seconds until we re-pick a free bay
         self._blocked: dict = {}                    # bay -> seconds we avoid it (couldn't get in)
+        k = int(cfg.bays_per_base)                  # limited chargers: the k innermost bays per base
+        self._chargers = [bay_point(b, i) for b in self.energy.bases for i in range(1, k + 1)] if k > 0 else None
+        self._park: Optional[Point] = None          # charged idle robot leaving a charger
+        self._charged = False
+        self._clock = 0.0
         self._idle_time = 0.0                       # idle away from base, unassigned
         self.phase = ''                             # WORKING: 'work', 'load' or 'unload'
         self.queued: Optional[TaskSpec] = None      # next task, claimed while busy
         self._eta0 = 0.0
+        # External navigation (Gazebo + Nav2): _move() only requests `nav_goal`; the pose
+        # comes from sync_pose() and arrival from nav_succeeded().
+        self.external_nav = False
+        self.nav_goal: Optional[Point] = None
+        self._nav_last: Optional[Point] = None
+        self._nav_done: Optional[Point] = None
+        self._nav_fails = 0                         # consecutive Nav2 failures on the current goal
+        self._nav_remaining: Optional[float] = None # Nav2's path length left to the current goal (units)
+        self._pose_known = False                    # first sync_pose snaps (no energy charged)
 
     @property
     def _expected_drain(self) -> float:
@@ -190,19 +208,31 @@ class RobotModel:
             return [('released', task.id, 'insufficient_battery', None)]
         self.task = task
         self.bay = None
+        self._park = None                         # a task replaces any pending move to a parking spot
         self.state = EXECUTING
         self.phase = ''
         self._idle_time = 0.0
         self._eta0 = self.eta()
-        if self.cfg.drain_noise > 0:
-            self.mission_drain = max(0.5, self._rng.gauss(1.0, self.cfg.drain_noise))
+        # fresh factor every mission (no draw when noise is off, so the random stream is unchanged)
+        self.mission_drain = max(0.5, self._rng.gauss(1.0, self.cfg.drain_noise)) if self.cfg.drain_noise > 0 else 1.0
+        if self.cfg.drain_spike_prob > 0 and self._rng.random() < self.cfg.drain_spike_prob:
+            self.mission_drain *= 1.0 + self.cfg.drain_spike_size   # rare heavy mission (slippery floor...)
+        if self.cfg.drain_common_amp > 0:                           # fleet-wide, same for every robot now
+            self.mission_drain *= 1.0 + self.cfg.drain_common_amp * math.sin(
+                2.0 * math.pi * self._clock / self.cfg.drain_common_period)
+        if self.cfg.drain_aging > 0:
+            self.drain_factor *= 1.0 + self.cfg.drain_aging         # battery wear
         return []
 
     def step(self, dt: float, neighbors: Sequence[Point] = ()) -> List[RobotEvent]:
         """Advance dt simulated seconds. `neighbors` are the (estimated) current
         positions of every other robot; they are avoided while moving."""
         events: List[RobotEvent] = []
-        self.vx = self.vy = 0.0
+        self._clock += dt                       # simulated time (for the fleet-wide drain factor)
+        self._charged = False                   # set by _charge(): no standby drain on a charger
+        self.nav_goal = None                    # set again below if we still want to go somewhere
+        if not self.external_nav:
+            self.vx = self.vy = 0.0
         if self.state not in (EXECUTING, CARRYING, RETURNING):
             self._last_heading = None
             self._trail.clear()
@@ -239,9 +269,17 @@ class RobotModel:
                 self._blocked[self._base_target] = 8.0    # walled in: try another bay
                 self._retarget = 0.0
             if self._retarget <= 0:
-                self._base_target = self._free_bay(neighbors)
+                keep = (self.external_nav and self._base_target is not None
+                        and self._base_target not in self._blocked
+                        and not any(distance(ox, oy, *self._base_target) < 12.0 for ox, oy in neighbors))
+                if not keep:                    # Nav2: don't flip between near-equal bays every second
+                    new = self._free_bay(neighbors)
+                    if self._base_target is None and new is not None:
+                        self._trail.clear()     # leaving the queue: waiting there was not dithering
+                    self._base_target = new
                 self._retarget = 1.0
-            if self._move(self._base_target[0], self._base_target[1], dt, neighbors):
+            target = self._base_target or self._queue_spot()   # no free charger: wait near the base
+            if self._move(target[0], target[1], dt, neighbors) and self._base_target is not None:
                 self.state = CHARGING
                 self.bay = self._base_target
 
@@ -251,7 +289,18 @@ class RobotModel:
                 self.state = IDLE
 
         elif self.state == IDLE:
-            if self._at_base():
+            if self._park is not None and self.battery >= self.cfg.low_battery_return:   # leaving a charger free
+                if self._move(self._park[0], self._park[1], dt, neighbors):
+                    self._park = None
+            elif self._at_base() and self._is_charger(self.bay):
+                if self.cfg.bays_per_base > 0 and self.battery >= self.cfg.resume_charge:
+                    self.bay, self._park = None, self._park_point()
+                    return events
+                if distance(self.x, self.y, *self.bay) > self.dock_tol:   # settle into the bay
+                    self._move(self.bay[0], self.bay[1], dt, neighbors)
+                self._charge(dt)
+            elif self._at_base():
+                pass                                    # parked on a bay that has no charger
                 if distance(self.x, self.y, *self.bay) > self.dock_tol:   # settle into the bay
                     self._move(self.bay[0], self.bay[1], dt, neighbors)
                 self._charge(dt)
@@ -264,6 +313,9 @@ class RobotModel:
                         and self.battery < self.cfg.resume_charge):
                     self._start_return()
 
+        if self.cfg.idle_drain > 0 and not self._charged and (
+                self.state == IDLE or (self.state == RETURNING and self._base_target is None)):
+            self.battery = max(0.0, self.battery - self.cfg.idle_drain * dt)   # standby while waiting
         if self.battery <= 0 and self.state not in (CHARGING,):
             self._die(events)
         return events
@@ -279,11 +331,20 @@ class RobotModel:
         self._retarget = 0.0                    # pick a free bay on the next step
         self.state = RETURNING
 
-    def _free_bay(self, neighbors: Sequence[Point]) -> Point:
+    def _free_bay(self, neighbors: Sequence[Point]) -> Optional[Point]:
         """Any free bay will do, like a real fleet's chargers: the free bay at the
         nearest base that is closest to us. A bay is taken if a robot sits on it;
+        with limited chargers, the nearest free charger at any base, or None (queue).
         bays we recently failed to get into are skipped. Inner bays walled in by
         robots charging around them are thereby avoided."""
+        if self._chargers is not None:
+            base = self.energy.nearest_base(self.x, self.y)[0]
+            free = [c for c in self._chargers if c not in self._blocked
+                    and not any(distance(ox, oy, *c) < 12.0 for ox, oy in neighbors)
+                    # another base's charger only if we can still reach it: else queue at ours
+                    and (distance(*c, *base) < PARK_R or self.battery - self.energy.travel(
+                        distance(self.x, self.y, *c)) * self._expected_drain >= self.cfg.safety_floor)]
+            return min(free, key=lambda c: distance(self.x, self.y, *c)) if free else None
         base = min(self.energy.bases, key=lambda b: distance(self.x, self.y, b[0], b[1]))
         best, best_d = None, float('inf')
         for i in range(1, BAYS_PER_BASE + 1):
@@ -324,7 +385,65 @@ class RobotModel:
         return self.task.work_cost / (2.0 if self.task.drop else 1.0)
 
     def _charge(self, dt: float) -> None:
+        self._charged = True
         self.battery = min(self.cfg.battery_max, self.battery + self.cfg.charge_rate * dt)
+
+    def _is_charger(self, bay: Optional[Point]) -> bool:
+        """Every bay charges unless chargers are limited (`bays_per_base`)."""
+        return self._chargers is None or (bay is not None and any(
+            distance(*bay, *c) < 1.0 for c in self._chargers))
+
+    def _queue_spot(self) -> Point:
+        """Waiting for a charger: stay put if already near the base but clear of the chargers
+        (no driving back and forth each time one frees), else go to our spot on the ring.
+        Never wait among the chargers: a waiting robot there makes free chargers look taken."""
+        if CHARGER_ZONE <= self.energy.nearest_base(self.x, self.y)[1] <= PARK_R + 10.0:
+            return self.x, self.y
+        return self._park_point()
+
+    def _park_point(self) -> Point:
+        """Our spot on the rim of the nearest pad: to queue for a charger or wait charged."""
+        bx, by = self.energy.nearest_base(self.x, self.y)[0]
+        a, m = self.id * GOLDEN_ANGLE, EDGE
+        return (min(self.cfg.map_width - m, max(m, bx + PARK_R * math.cos(a))),     # stay inside the walls
+                min(self.cfg.map_height - m, max(m, by + PARK_R * math.sin(a))))
+
+    def nav_feedback(self, goal: Point, remaining: float) -> None:
+        """External navigation: path length (map units) still to drive to `goal`, e.g. around
+        a shelf. The abort check uses it instead of the straight line when it is longer."""
+        if (goal[0], goal[1]) == self._nav_last:
+            self._nav_remaining = remaining
+
+    def nav_succeeded(self, goal: Point) -> None:
+        """External navigation reached `goal`."""
+        self._nav_done = (goal[0], goal[1])
+
+    def sync_pose(self, x: float, y: float, vx: float = 0.0, vy: float = 0.0) -> None:
+        """External navigation: take the real pose, and pay for the distance actually
+        driven (detours, turns and being nudged included) while under way."""
+        moved = distance(self.x, self.y, x, y)
+        if self._pose_known and self.state in (EXECUTING, CARRYING, RETURNING, IDLE):
+            self._spend(self.energy.travel(moved))
+        self._pose_known = True                 # first pose (e.g. a restarted node) is a snap, not a drive
+        self.x, self.y, self.vx, self.vy = x, y, vx, vy
+
+    def nav_failed(self, goal: Point) -> List[RobotEvent]:
+        """External navigation gave up on `goal` (no path, blocked). A returning robot
+        avoids that bay for a while and picks another; a robot on a task gives it back
+        as unreachable after NAV_GIVE_UP failures (e.g. a point inside a shelf)."""
+        events: List[RobotEvent] = []
+        if (goal[0], goal[1]) != self._nav_last:
+            return events                       # about an old goal
+        self._nav_fails += 1
+        if self.state == RETURNING:
+            self._blocked[self._nav_last] = 8.0
+            self._retarget, self._nav_fails = 0.0, 0
+        elif self.state in (EXECUTING, CARRYING) and self.task is not None \
+                and self._nav_fails >= NAV_GIVE_UP:
+            self._nav_fails = 0
+            self._release('unreachable', events)
+            self.state = IDLE
+        return events
 
     def _spend(self, nominal: float) -> None:
         load = self.cfg.loaded_drain if self.state == CARRYING else 1.0
@@ -333,7 +452,16 @@ class RobotModel:
     def _move(self, tx: float, ty: float, dt: float, neighbors: Sequence[Point]) -> bool:
         """Local planner: of 25 candidate headings, take the one that makes the best
         progress toward (tx, ty) without moving closer than the clearance to anyone.
-        Sidestepping (and so circumnavigating a parked robot) falls out of this."""
+        Sidestepping (and so circumnavigating a parked robot) falls out of this.
+        With external navigation it only requests the goal; Nav2 drives and says when it's there."""
+        if self.external_nav:
+            goal = (tx, ty)
+            if goal != self._nav_last:          # a new goal: an old success doesn't count
+                self._nav_last, self._nav_done, self._nav_fails, self._nav_remaining = goal, None, 0, None
+            if self._nav_done == goal:
+                return True                     # there: nothing to request
+            self.nav_goal = goal
+            return False
         d = distance(self.x, self.y, tx, ty)
         if self._arrived(tx, ty, neighbors):
             return True
@@ -443,4 +571,8 @@ class RobotModel:
                              + e.return_energy(*end, self.id))
             else:
                 remaining = left + e.return_energy(*end, self.id)
+        if self.external_nav and self._nav_remaining is not None and self.state in (EXECUTING, CARRYING):
+            leg_end = (t.x, t.y) if self.state == EXECUTING else end   # the leg Nav2 is driving now
+            extra = max(0.0, self._nav_remaining - distance(self.x, self.y, *leg_end))
+            remaining += e.travel(extra) * (self.cfg.loaded_drain if self.state == CARRYING else 1.0)
         return remaining if with_return else remaining - e.return_energy(*end, self.id)

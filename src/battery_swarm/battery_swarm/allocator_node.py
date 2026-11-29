@@ -1,3 +1,4 @@
+import os
 import random
 import time
 
@@ -14,6 +15,7 @@ from std_srvs.srv import SetBool
 
 from .core.allocator import Allocator, COMPLETED
 from .core.robot_model import RobotView
+from .core.layout import SHELF_CLEAR, WAREHOUSE_SHELVES, push_out
 from .core.tasks import kind_of, random_task
 from .ros_params import load_config
 
@@ -30,7 +32,17 @@ class AllocatorNode(Node):
         cfg, bases = load_config(self)
         self.cfg = cfg
         self.bases = bases
-        self.alloc = Allocator(cfg, bases)
+        self.declare_parameter('layout', 'open')        # 'warehouse': shelves (Gazebo world)
+        self.obstacles = WAREHOUSE_SHELVES if self.get_parameter('layout').value == 'warehouse' else ()
+        self.alloc = Allocator(cfg, bases, self.obstacles)
+        # Optional state file: tasks and learned drains survive an allocator restart.
+        self.declare_parameter('state_file', '')
+        self.state_file = self.get_parameter('state_file').value
+        if self.state_file and os.path.exists(self.state_file):
+            self.alloc.load(self.state_file)
+            self.get_logger().info(f'restored {len(self.alloc.tasks)} tasks from {self.state_file}')
+        if self.state_file:
+            self.create_timer(5.0, self._save_state)
         self.auto_gen = bool(self.get_parameter('auto_gen').value)
         self.auto_rate = float(self.get_parameter('auto_gen_rate').value)
         self.default_work = float(self.get_parameter('default_work_cost').value)
@@ -68,7 +80,7 @@ class AllocatorNode(Node):
         self.true_drain[m.id] = m.true_drain
         self.alloc.update_robot(RobotView(
             m.id, m.x, m.y, m.battery, m.state, m.workload, m.current_task_id,
-            m.carrying, m.eta, m.progress, m.task_kind, m.queued_task_id), now=time.monotonic())
+            m.carrying, m.eta, m.progress, m.task_kind, m.queued_task_id), now=self._now())
 
     def _on_done(self, m: TaskCompleted):
         self.alloc.on_completed(m.robot_id, m.task_id)
@@ -84,6 +96,13 @@ class AllocatorNode(Node):
                     f'R{m.robot_id} gave back {label} T{m.task_id} '
                     f'({m.reason.replace("_", " ")}, {m.battery:.0f}%{where}) -> re-auction')
 
+    def _now(self) -> float:
+        """Liveness clock: Gazebo's sim time when use_sim_time (pausing the simulation doesn't make
+        every robot look dead), else a monotonic clock (a laptop sleep or NTP jump doesn't either)."""
+        if self.get_parameter('use_sim_time').value:
+            return self.get_clock().now().nanoseconds * 1e-9
+        return time.monotonic()
+
     def _on_speed(self, m: Float64):
         self.time_scale = max(0.1, min(20.0, m.data))
 
@@ -93,8 +112,10 @@ class AllocatorNode(Node):
         k = kind_of(req.kind)
         work = req.work_cost if req.work_cost > 0 else sum(k.work_energy) / 2
         drop = (req.dx, req.dy) if req.has_drop else None
+        x, y = push_out(req.x, req.y, self.obstacles, SHELF_CLEAR)     # never inside a shelf
+        drop = push_out(*drop, self.obstacles, SHELF_CLEAR) if drop else None
         try:
-            t = self.alloc.add_task(req.x, req.y, max(1, req.priority), work, k.name, drop)
+            t = self.alloc.add_task(x, y, max(1, req.priority), work, k.name, drop)
         except ValueError as e:
             res.task_id, res.success, res.message = -1, False, str(e)
             return res
@@ -110,9 +131,10 @@ class AllocatorNode(Node):
 
     def _tick(self):
         if self.auto_gen and random.random() < self.auto_rate * TICK * self.time_scale:
-            self.alloc.add_task(**random_task(self.rng, self.cfg.map_width, self.cfg.map_height, self.bases))
+            self.alloc.add_task(**random_task(self.rng, self.cfg.map_width, self.cfg.map_height, self.bases,
+                                              self.obstacles))
 
-        lost = self.alloc.check_liveness(time.monotonic())   # wall clock: reports arrive at wall rate
+        lost = self.alloc.check_liveness(self._now())
         assignments, events = self.alloc.plan()
         events = lost + events
         for a in assignments:
@@ -123,6 +145,12 @@ class AllocatorNode(Node):
                 dy=float(a.task.dy or 0.0), work_time=float(a.task.work_time)))
         for kind, rid, tid, text in events:
             self._event(kind, rid, tid, text)
+
+    def _save_state(self):
+        try:
+            self.alloc.save(self.state_file)
+        except OSError as e:                 # full disk etc.: keep running, say so
+            self.get_logger().warning(f'could not save state to {self.state_file}: {e}')
 
     def _publish_state(self):
         robots = list(self.alloc.robots.values())

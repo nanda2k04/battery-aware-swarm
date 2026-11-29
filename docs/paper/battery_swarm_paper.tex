@@ -56,7 +56,7 @@ back to a charger. A robot that can reach a task but not return home is the wors
 robot to send, because it either strands itself or abandons the job half done.
 Multi-robot task allocation (MRTA) has a mature theory for deciding who does what
 \cite{korsah2013}, and market-based auctions remain popular because they
-are simple and explainable. Energy has been added to such auctions
+are simple and explainable \cite{dias2006}. Energy has been added to such auctions
 as a bid term, as a hard feasibility constraint and through charge-below-threshold
 rules \cite{latif2022,bhta2024}, and long-endurance work relays tasks between robots
 when one must recharge \cite{calvo2025}.
@@ -66,7 +66,7 @@ keeps a set percentage of battery after the estimated mission. That rule ignores
 uncertainty behaves. A 10\% drain error is 0.3\% of battery on a 100-unit trip and 3\%
 on a 1000-unit trip, so one reserve turns away robots that could safely do short tasks
 and approves long missions that robots later abandon. Chance-constrained allocation
-addresses this \cite{asghar2022}, and recent auctions learn unknown energy
+addresses this \cite{asghar2022,yang2020}, and recent auctions learn unknown energy
 models online \cite{talamali2025} or reschedule when energy use deviates \cite{li2026}, but a running battery-aware auction that combines a
 learned, risk-bounded admission test with mid-task give-back is rarely available as
 open ROS~2 software.
@@ -81,10 +81,15 @@ margin scales with mission length and with how well the robot is known.
 robot claim its next task, and \emph{planned relays}, which split a transport no
 single robot may take into legs that each pass the gate; together with robot-side
 give-back that sets a carried load down so the next robot continues from there.
+\item A \emph{distribution-free} version of the gate: the margin is the split-conformal
+quantile of out-of-sample drain residuals, so the bound does not rely on the drain being
+Gaussian, and a \emph{charger-aware} term that budgets the expected queue when chargers
+are limited.
 \item An open implementation as 20 ROS~2 processes with four warehouse task kinds,
 decentralised collision avoidance and a live dashboard, evaluated by a seeded
 ablation with confidence intervals, a calibration test of the gate, a real-ROS
-end-to-end handoff test and live separation measurements.
+end-to-end handoff test and live separation measurements, plus a Gazebo warehouse
+with shelves in which every robot runs its own Nav2 stack.
 \end{itemize}
 
 Section~II describes the architecture and task model, Section~III the design,
@@ -224,6 +229,22 @@ and \eqref{eq:gate} uses that robot's own $(\mu_r,\sigma_r)$. A known-efficient 
 then needs less margin and a hungry one more. Each robot broadcasts its true factor
 for display only; the allocator never reads it.
 
+\emph{Distribution-free (conformal) gate.} Eq.~\eqref{eq:gate} assumes $D$ is normal.
+Rare heavy missions (a slippery floor, a heavy pallet) make it heavy-tailed, and then
+$\mu_r+z\sigma_r$ under-covers. After each completed mission the allocator therefore also
+stores the residual $e = x/\hat\mu_r$, where $\hat\mu_r$ is the robot's mean \emph{before}
+this mission updates it, so each residual is out of sample. Keeping the last $n$ residuals of
+the fleet, the margin multiplier becomes $\hat\mu_r\, e_{(k)}$ with
+$k=\lceil (n+1)(1-\varepsilon)\rceil$, the split-conformal quantile; if residuals are
+exchangeable this bounds the chance of exceeding the margin by $\varepsilon$ for any
+distribution. With $k>n$ (too few samples) the gate falls back to Eq.~\eqref{eq:gate}.
+
+\emph{Limited chargers.} With $K$ chargers per base a returning robot takes the nearest free
+charger at any base or queues on the pad rim, paying a standby drain $\beta$ per second, and
+a charged idle robot leaves its charger. The allocator adds the expected standby energy at
+the base a mission ends next to, $\beta\,\max(0,q-K+1)\,T$, to $E_{r,t}$, where $q$ counts
+robots charging or heading there and $T$ is one charge slot.
+
 \subsection{Auction and Finish-Time Bids}
 
 Every 0.2\,s the allocator walks pending tasks in descending priority and scores every
@@ -304,7 +325,7 @@ charged robot starting at the best base, so the gate alone would never serve the
 relay points pushed out of the charging pads, and accepts the smallest $n$ for which
 every leg passes the gate for a full robot. Leg $k{+}1$ is \emph{blocked} until leg $k$
 has delivered the load to its relay point, and the job counts as completed once, when
-its last leg finishes. Relaying with recharges is known \cite{calvo2025}; here the
+its last leg finishes. Relaying with recharges is known \cite{calvo2025,barschi2020}; here the
 relay is planned from the risk gate.
 
 \subsection{Decentralised Collision Avoidance and Docking}
@@ -325,6 +346,17 @@ $b_n = b + 24\sqrt{n-0.5}\,(\cos n\varphi,\sin n\varphi)$, $\varphi=137.5^\circ$
 walled in once outer ones fill; robots that docked at a fixed own bay circled the pad
 until their battery ran out. A returning robot therefore docks at the \emph{nearest
 free} bay, re-chosen every second and whenever it is stuck.
+
+\subsection{Gazebo and Nav2 Backend}
+
+The same allocator and robot logic also run in Gazebo Harmonic: a $25\times15$\,m warehouse
+with four shelf rows, 1.4\,m aisles and three charging pads. Each robot is a cylinder with a
+GPU lidar and its own full Nav2 stack (NavFn planner, Regulated Pure Pursuit controller,
+recovery behaviours, behaviour-tree navigator). Only motion changes: the robot model requests
+a goal, Nav2 drives, the pose comes back from Gazebo, and battery is charged for the distance
+actually driven, so detours around shelves are a real model mismatch the allocator never sees.
+Nav2's remaining path length feeds the robot's abort check. Six robots run at a real-time
+factor of about 1.0 on a 24-thread, 16\,GB laptop.
 
 \subsection{Dashboard}
 
@@ -453,6 +485,54 @@ settings the robot-side abort holds it near 1--2\%. The refusal column shows the
 plan-versus-execution gap closing: a loose gate approves missions the robot then
 refuses, while at $\varepsilon\le0.01$ allocator and robots agree almost always.
 
+\subsection{Heavy-Tailed Drain: Gaussian vs.\ Conformal}
+
+We added rare heavy missions (5\% of missions drain $1.5\times$) and, because the simulator
+knows each robot's true drain distribution, computed for every admission the \emph{exact}
+probability that it ends below the floor (Table~\ref{tab:conformal}; 5 seeds $\times$
+500\,s, saturated, 100\,s warm-up).
+
+\begin{table}[t]
+\caption{Mean violation probability of admitted missions at $\varepsilon=1\%$.}
+\label{tab:conformal}
+\centering
+\footnotesize
+\begin{tabular}{lrrr}
+\toprule
+Drain & Gaussian & Gaussian fitted & Conformal\\
+\midrule
+Normal noise        & 0.035\% & 0.005\% & 0.005\%\\
+Spiky               & 1.24\%  & 0.67\%  & 0.12\%\\
+Spiky + demanding   & 3.22\%  & 1.71\%  & 0.62\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Only the conformal gate keeps its promise under the heavy tail; fitting a Gaussian to the
+same residuals is not enough. Coverage is marginal: in the spiky-demanding case 17.6\% of
+single admissions still exceed $\varepsilon$ (mostly robots whose drain is not yet learned),
+against 82\% for the Gaussian gate. In the saturated ablation (10 seeds) the full system with
+the conformal gate completed $387.3\pm7.2$ jobs against $373.8\pm7.4$ with the Gaussian gate,
+with 1.5 vs.\ 5.9 handoffs and a 90th-percentile service time of 53 vs.\ 64\,s; under
+demanding drain at normal load it is more cautious and completed fewer jobs
+($148.8\pm10.6$ vs.\ $158.1\pm3.8$), which we report as a trade-off.
+
+\subsection{Limited Chargers, Drift and Gazebo}
+
+With two chargers per base (six for 18 robots) and a standby drain of 0.05\%/s while queueing, the
+conformal system again led the saturated ablation ($360.8\pm11.8$ jobs vs.\ $343.5\pm9.8$ for the
+Gaussian one and $244.4\pm18.9$ for the fixed reserve, 1.2 vs.\ 3.5 vs.\ 14.0 handoffs). The
+charger-aware term gave a small, non-significant gain ($343.5$ vs.\ $337.4$ jobs). Tracing robot
+losses in this setting exposed three queue faults (crossing the map to an unreachable free charger,
+a stale parking move surviving a new task, and robots waiting among the chargers so that free ones
+looked occupied); fixing them cut losses from about 5.6 to about 0.5 per run, though not to zero.
+Under drift (battery wear of 0.2\% per mission and a fleet-wide factor $1+0.15\sin(2\pi t/200)$)
+conformal led again ($386.5\pm7.7$ vs.\ $374.8\pm6.5$ jobs, 0.9 vs.\ 5.7 handoffs), while
+forgetting in the drain belief did not help and raised handoffs to 26 by chasing short swings.
+In Gazebo with a full Nav2 stack per robot (6 robots, $\varepsilon=0.05$, two 5-minute runs per
+policy) conformal completed 42.5 jobs on average vs.\ 36.5 for the Gaussian gate, with no robot
+lost; two runs make this indicative only.
+
 \subsection{End-to-End Handoff, Separation and Live Operation}
 
 A scripted test launches the full ROS~2 system, forces a working robot's battery to
@@ -469,13 +549,14 @@ demanding headless runs from 10 to 2.
 
 \subsection{Verification and Limitations}
 
-The ROS-free core is covered by 49 automated tests: energy (return and loaded legs),
+The ROS-free core is covered by 89 automated tests: energy (return and loaded legs),
 task kinds and the transport cycle, set-down and carry-on, robot behaviour, allocator
 behaviour and the retry guard, the risk gate, finish-time bids, relays, drain learning,
-free-bay docking, collision avoidance and full 18-robot runs. The model is a
-simulation: battery is linear, the map has no shelves or aisles, chargers are
-unlimited, relays use equal straight-line legs, $\varepsilon$ is a per-mission model
-probability under a normal approximation, and rare losses (about 2 in 10 demanding
+free-bay docking, collision avoidance, the conformal gate, limited chargers, drift,
+Nav2-driven motion and full 18-robot runs. The model is still a simulation: battery is
+linear, the kinematic map has no shelves (only the Gazebo world does), relays use equal
+straight-line legs, conformal coverage is marginal over the fleet and its residuals come
+only from completed missions, and rare losses (about 2 in 10 demanding
 runs) remain from the reactive planner circling in a crowd.
 
 \section{Conclusion}
@@ -494,10 +575,10 @@ produced an unbounded refuse/re-offer loop; tightening the gate exposed a hidden
 dependence on the old reserve for docking; and a fixed-bay layout trapped robots
 behind charging neighbours until they docked at any free bay.
 
-\textbf{Future Work:} finite chargers with queues and expected-wait bids; shelves and
-aisles with a lane graph, with travel energy taken from path length; a non-linear
-charging curve; smarter relay points (at chargers rather than equal legs); and
-deployment on physical robots or Gazebo with Nav2.
+\textbf{Future Work:} a censoring-aware conformal update (aborted missions are the
+high-drain ones); a queueing model for the charger term; a non-linear battery and charging
+curve; decentralised bidding with allocator failover; smarter relay points; and
+deployment on physical robots.
 
 \begin{thebibliography}{00}
 \bibitem{bhta2024} P. Advaith and A. Tiwari, ``Battery-aware hierarchical task
@@ -519,6 +600,14 @@ Agents and Multiagent Systems (AAMAS)}, 2025, arXiv:2504.08585.
 \bibitem{li2026} J. Li, S. Bakshi, J. Chu, S. Li, and D. Chen, ``Auction-based task
 allocation with energy-conscientious trajectory optimization for AMR fleets,''
 arXiv:2603.21545, 2026.
+\bibitem{yang2020} F. Yang and N. Chakraborty, ``Algorithm for multi-robot
+chance-constrained generalized assignment problem with stochastic resource consumption,''
+in \emph{Proc. IEEE/RSJ IROS}, 2020, pp. 4329--4336.
+\bibitem{barschi2020} A. B\"artschi \emph{et al.}, ``Collaborative delivery with
+energy-constrained mobile robots,'' \emph{Theoretical Computer Science}, vol. 810,
+pp. 2--14, 2020.
+\bibitem{dias2006} M. B. Dias, R. Zlot, N. Kalra, and A. Stentz, ``Market-based multirobot
+coordination: A survey and analysis,'' \emph{Proc. IEEE}, vol. 94, no. 7, pp. 1257--1270, 2006.
 \bibitem{korsah2013} G. A. Korsah, A. Stentz, and M. B. Dias, ``A comprehensive
 taxonomy for multi-robot task allocation,'' \emph{Int. J. Robot. Res.},
 vol. 32, no. 12, pp. 1495--1512, 2013.

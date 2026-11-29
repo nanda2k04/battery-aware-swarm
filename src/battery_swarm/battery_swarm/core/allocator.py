@@ -8,14 +8,19 @@ uncertainty about the robot's real drain -- so the margin grows with the
 mission. With `risk_epsilon = 0` the legacy rule applies: keep `cfg.reserve` %.
 Otherwise the task goes to whichever robot can afford it (or waits).
 """
-from dataclasses import dataclass, field
+from collections import deque
+from dataclasses import asdict, dataclass, field
+import json
 import math
-from typing import Dict, List, Optional, Sequence, Tuple
+import os
+import statistics
+from typing import Deque, Dict, List, Optional, Sequence, Tuple
 
 from .config import SwarmConfig
 from .energy import EnergyModel, Point, distance
+from .layout import SHELF_CLEAR, Rect, push_out
 from .tasks import PAD_CLEAR
-from .robot_model import IDLE, EXECUTING, WORKING, CARRYING, RobotView
+from .robot_model import IDLE, EXECUTING, WORKING, CARRYING, CHARGING, RETURNING, RobotView
 from .tasks import kind_of
 
 PENDING = 'Pending'
@@ -24,6 +29,8 @@ BLOCKED = 'Blocked'      # a relay leg waiting for the previous leg to deliver t
 ASSIGNED = 'Assigned'
 COMPLETED = 'Completed'
 INFEASIBLE = 'Infeasible'
+
+MAX_TASKS = 5000         # finished tasks kept for the record (oldest pruned beyond this)
 
 # (kind, robot_id, task_id, text)
 AllocEvent = Tuple[str, int, int, str]
@@ -83,9 +90,10 @@ class Assignment:
 
 
 class Allocator:
-    def __init__(self, cfg: SwarmConfig, bases: Sequence[Point]):
+    def __init__(self, cfg: SwarmConfig, bases: Sequence[Point], obstacles: Sequence[Rect] = ()):
         self.cfg = cfg
         self.energy = EnergyModel(cfg, bases)
+        self.obstacles = tuple(obstacles)        # shelves: relay points are kept out of them
         self.robots: Dict[int, RobotView] = {}
         self.tasks: Dict[int, TaskRecord] = {}
         self._next_id = 0
@@ -94,6 +102,11 @@ class Allocator:
         self.beliefs: Dict[int, DrainBelief] = {}
         self._mission_start: Dict[int, Tuple[int, float, float, float]] = {}  # rid -> (task, battery, x, y)
         self.relay_count = 0             # transports split into relay legs
+        # out-of-sample drain residuals, fleet-wide: observed ratio / that robot's mean beforehand
+        # conformal needs ceil((n+1)(1-eps)) <= n, i.e. n >= 1/eps - 1: never cap the window below that
+        need = math.ceil(1.0 / cfg.risk_epsilon) if cfg.risk_epsilon > 0 else 1
+        self.residuals: Deque[float] = deque(maxlen=max(1, int(cfg.conformal_window), need))
+        self._q: Optional[Tuple[int, Optional[float]]] = None   # (len, residual quantile) cache
         self.last_seen: Dict[int, float] = {}    # rid -> time of its last state report
         self._unconfirmed: Dict[int, float] = {} # task id -> since when its robot hasn't reported it
 
@@ -141,6 +154,32 @@ class Allocator:
             else:
                 self.jobs_completed += 1
 
+    # -- state file (survive an allocator restart) ----------------------------
+
+    def save(self, path: str) -> None:
+        """Tasks, learned drains and counters as JSON. Written to a temp file and renamed,
+        so a crash mid-write never leaves a broken state file."""
+        data = dict(next_id=self._next_id, jobs_completed=self.jobs_completed,
+                    handoff_count=self.handoff_count, relay_count=self.relay_count,
+                    tasks=[asdict(t) for t in self.tasks.values()],
+                    beliefs={rid: asdict(b) for rid, b in self.beliefs.items()})
+        tmp = path + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+
+    def load(self, path: str) -> None:
+        """Restore a saved state. Tasks that were with a robot come back as they were; the
+        liveness check re-auctions any that no robot still reports."""
+        with open(path) as f:
+            data = json.load(f)
+        self._next_id = data['next_id']
+        self.jobs_completed, self.handoff_count = data['jobs_completed'], data['handoff_count']
+        self.relay_count = data['relay_count']
+        self.tasks = {d['id']: TaskRecord(**{**d, 'refused': {int(k): v for k, v in d['refused'].items()}})
+                      for d in data['tasks']}
+        self.beliefs = {int(k): DrainBelief(**v) for k, v in data['beliefs'].items()}
+
     # -- online drain learning ---------------------------------------------
 
     def belief(self, robot_id: int) -> DrainBelief:
@@ -170,8 +209,38 @@ class Allocator:
         if nominal < 2.0 or used <= 0:           # too small to learn from (or it charged)
             return
         b = self.belief(robot_id)
+        self.residuals.append((used / nominal) / self._mean_for(robot_id))   # before we learn from it
+        self._q = None
         noise = (self.cfg.drain_noise * b.mean) ** 2 + 1e-4
+        if self.cfg.drain_forget > 0 and not b.fixed:
+            b.var += self.cfg.drain_forget       # the robot may have changed since: stay able to follow it
         b.observe(used / nominal, noise)
+
+    def _mean_for(self, robot_id: int) -> float:
+        """The drain mean the gate uses for this robot (learned, or the fleet prior)."""
+        mu, _ = self.drain_estimate(robot_id)
+        return self.energy.drain_mean if mu is None else mu
+
+    def gate_multiplier(self, robot_id: int) -> Optional[float]:
+        """(1 - eps) drain multiplier for this robot from observed residuals, or None to use
+        the Gaussian rule with the assumed noise. Method 1 (conformal): robot mean x the
+        ceil((n+1)(1-eps))-th smallest residual -- valid for any residual distribution
+        (if residuals are exchangeable); None until there are enough of them. Method 2:
+        robot mean x (mean + z*sd) of the residuals."""
+        method, eps, n = self.cfg.risk_method, self.cfg.risk_epsilon, len(self.residuals)
+        if method <= 0 or self.energy.z is None:
+            return None
+        if self._q is None or self._q[0] != n:      # recompute only when residuals changed
+            q = None
+            if method < 1.5:
+                k = math.ceil((n + 1) * (1.0 - eps))
+                if k <= n:
+                    q = sorted(self.residuals)[k - 1]
+            elif n >= 30:
+                q = statistics.fmean(self.residuals) + self.energy.z * statistics.pstdev(self.residuals)
+            self._q = (n, q)
+        q = self._q[1]
+        return None if q is None else self._mean_for(robot_id) * q
 
     # -- planned relays --------------------------------------------------
 
@@ -196,6 +265,7 @@ class Allocator:
                         else:
                             ux, uy = (px_ - bx) / d, (py_ - by) / d
                         px_, py_ = bx + ux * PAD_CLEAR, by + uy * PAD_CLEAR
+                px_, py_ = push_out(px_, py_, self.obstacles, SHELF_CLEAR)
                 pts.append((px_, py_))
             pts.append((x1, y1))
             if all(self.energy.is_serviceable(a[0], a[1], task.work_cost, b)
@@ -300,6 +370,20 @@ class Allocator:
 
     # -- the auction ----------------------------------------------------
 
+    def _queue_energy(self, end: Point, robot_id: int) -> float:
+        """Limited chargers: standby battery a robot spends queueing at the base its mission
+        ends next to -- robots charging there or heading there, beyond the free chargers,
+        each holding a charger for one charge slot (low_battery_return -> resume_charge)."""
+        c, k = self.cfg, int(self.cfg.bays_per_base)
+        if k <= 0 or c.charger_aware <= 0 or c.idle_drain <= 0:
+            return 0.0
+        base = self.energy.nearest_base(*end)[0]
+        busy = sum(1 for o in self.robots.values() if o.id != robot_id and (
+            (o.state == CHARGING and distance(o.x, o.y, *base) <= PAD_CLEAR)
+            or (o.state == RETURNING and self.energy.nearest_base(o.x, o.y)[0] == base)))
+        slot = (c.resume_charge - c.low_battery_return) / c.charge_rate
+        return c.idle_drain * max(0, busy - k + 1) * slot
+
     def _bid(self, r: RobotView, task: TaskRecord):
         """(cost, need) for robot r doing `task`, or None if r may not take it.
         An idle robot starts from where it is. A busy robot (queue_ahead) starts from
@@ -319,8 +403,9 @@ class Allocator:
             ahead = max(0.0, (cur.est_energy - self.energy.return_energy(sx, sy, r.id))
                         * (1.0 - r.progress))
         need = self.energy.mission_energy(sx, sy, task.x, task.y, task.work_cost, r.id, task.drop)
+        need += self._queue_energy(task.drop or (task.x, task.y), r.id)
         mu, sd = self.drain_estimate(r.id)
-        if not self.energy.affordable(r.battery, ahead + need, mu, sd):
+        if not self.energy.affordable(r.battery, ahead + need, mu, sd, self.gate_multiplier(r.id)):
             return None                          # too risky / expensive for this robot's battery
         cost = (lead + distance(sx, sy, task.x, task.y)
                 + need * self.cfg.energy_weight + r.workload * self.cfg.workload_weight)
@@ -329,6 +414,10 @@ class Allocator:
     def plan(self) -> Tuple[List[Assignment], List[AllocEvent]]:
         assignments: List[Assignment] = []
         events: List[AllocEvent] = []
+        if len(self.tasks) > MAX_TASKS:          # long runs: forget the oldest finished tasks
+            old = [i for i, t in self.tasks.items() if t.status in (COMPLETED, INFEASIBLE)]
+            for i in old[:len(self.tasks) - MAX_TASKS]:
+                del self.tasks[i]
 
         idle = [r for r in self.robots.values() if r.state == IDLE and r.current_task_id == -1]
         busy = [] if self.cfg.queue_ahead <= 0 else [

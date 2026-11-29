@@ -235,6 +235,9 @@ function bayOf(rid, x, y){ let best = null, bd = Infinity;
 
 function draw(){
   g.clearRect(0, 0, W, H);
+  // 0. shelves (Gazebo warehouse layout only)
+  (S.obstacles || []).forEach(o => { g.fillStyle = '#2c3a52'; g.fillRect(o[0], o[1], o[2] - o[0], o[3] - o[1]);
+    g.strokeStyle = '#3d5070'; g.lineWidth = px(1); g.strokeRect(o[0], o[1], o[2] - o[0], o[3] - o[1]); });
   const tb = new Map(S.tasks.map(t => [t.id, t]));
   // 1. static: base pads and bays
   S.bases.forEach(b => { const rad = Math.max(40, ...(b.bays || []).map(p => Math.hypot(p.x - b.x, p.y - b.y) + 18));
@@ -403,6 +406,7 @@ function render(){
   // header controls
   $('auto').classList.toggle('on', !!st.auto_gen); $('auto').textContent = st.auto_gen ? 'Auto tasks: on' : 'Auto tasks: off';
   document.querySelectorAll('#speed button').forEach(b => b.classList.toggle('on', +b.dataset.s === st.speed));
+  $('speed').parentElement.style.display = S.speed_locked ? 'none' : '';   // Gazebo sets the pace
   // robots table
   const rows = R.slice().sort((a, b) => sortMode === 'att' ? (att(a) - att(b) || a.battery - b.battery || a.id - b.id) : a.id - b.id);
   sync($('robots'), rows, r => r.id, r => `<td><span class="st">${stDot(r.state)}<b>R${r.id}</b></span></td>

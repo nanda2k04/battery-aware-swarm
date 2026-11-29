@@ -26,9 +26,30 @@ into **planned relay legs**.
 | `CLAUDE.md`                                 | Briefing for Claude Code sessions (architecture, commands, gotchas)                |
 | `docs/STUDY_GUIDE.md`                       | Detailed explanation of the design, maths, ROS interface and dashboard             |
 | `docs/REFERENCES.md`                        | The 10 papers the project builds on                                                |
-| `docs/presentation/`                        | Presentation deck (22 slides, speaker notes) and the script that builds it         |
+| `docs/presentation/`                        | Presentation deck (24 slides, speaker notes) and the script that builds it         |
 | `docs/paper/`                               | IEEE-format paper (.tex + .pdf)                                                    |
 | `docs/results/`                             | Raw results of the policy comparison and risk calibration                          |
+
+## Run in Gazebo with Nav2 (native ROS 2 Jazzy on Ubuntu)
+
+Needs ROS 2 Jazzy with Gazebo Harmonic (`ros-jazzy-ros-gz`) and Nav2 (`ros-jazzy-navigation2`,
+`ros-jazzy-nav2-bringup`):
+
+```bash
+source /opt/ros/jazzy/setup.bash
+colcon build && source install/setup.bash
+ros2 launch battery_swarm swarm_gazebo.launch.py robots:=6 gui:=true
+```
+
+A 25 x 15 m warehouse with shelf rows, three charging pads and 6 robots, each with its own full Nav2
+stack (planner, controller, behaviours, BT navigator) and a lidar. The dashboard is at
+http://localhost:8080 as usual. Battery is charged for the path each robot actually drives. Use
+`gui:=false` for headless runs. 6 robots run in real time on a 24-thread, 16 GB machine; each extra
+robot costs about 300 MB of RAM.
+
+Any launch (Gazebo or the kinematic `swarm.launch.py`) takes `swarm_params:='risk_method=1,bays_per_base=2,idle_drain=0.05'`
+to give the allocator and every robot the same settings (conformal gate, limited chargers, ...), and
+`state_file:=/path/alloc.json` so the allocator's tasks and learned drains survive a restart.
 
 ## Run (Docker, works on macOS and Linux)
 

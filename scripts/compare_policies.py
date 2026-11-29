@@ -4,11 +4,14 @@
 Policies (an ablation):
   battery-unaware      : nearest idle robot wins, no energy gate, robots never refuse/abort
   fixed 20%            : battery-aware, legacy fixed reserve gate, idle robots only, no relays
+                         (the Open-RMF-style baseline: deterministic drain + recharge threshold)
   risk                 : chance-constrained gate, P(mission ends below safety_floor) <= 0.01
   risk +relay          : ... transports too long for one robot are split into relay legs
   risk +relay +queue   : ... and busy robots may claim one next task (finish-time bids)
   risk ... +learn      : ... and each robot's drain is learned online and used in the gate = default
   oracle               : the default, but the allocator is told every robot's true drain (upper bound)
+  ... +conformal       : the default, but the gate's margin is the conformal quantile of observed
+                         drain residuals (distribution-free) instead of the Gaussian
   fixed 20% +relay +queue : the legacy gate given the same extras (isolates the gate itself)
 
 Loads:
@@ -20,7 +23,7 @@ seeds +- 95% CI: jobs completed, robots lost, handoffs, charging trips, and serv
 (task created -> finished, simulated seconds; tasks created in the first 50 s are a warm-up
 and excluded) as mean and 90th percentile. "d done vs fixed" is the paired per-seed
 difference in jobs completed against the fixed 20% baseline.
-Run: PYTHONPATH=src/battery_swarm python3 scripts/compare_policies.py [seeds]
+Run: PYTHONPATH=src/battery_swarm python3 scripts/compare_policies.py [seeds] [profile,profile...]
 """
 import math, random, statistics, sys
 from battery_swarm.core.config import SwarmConfig, DEFAULT_BASES as BASES
@@ -32,6 +35,10 @@ from battery_swarm.core.tasks import random_task
 PROFILES = {
     'default': dict(),
     'demanding': dict(energy_per_unit=0.06, charge_rate=2.0, drain_variance=0.5),
+    'spiky-dem': dict(energy_per_unit=0.06, charge_rate=2.0, drain_variance=0.5,
+                      drain_spike_prob=0.05, drain_spike_size=0.5),   # rare x1.5 missions (heavy tail)
+    'chargers': dict(bays_per_base=2.0, idle_drain=0.05),            # 6 chargers for 18 robots, standby drain
+    'drift': dict(drain_aging=0.002, drain_common_amp=0.15, drain_common_period=200.0),  # wear + hot spells
 }
 LOADS = {'saturated': 1.2, 'normal': 0.5}          # tasks per simulated second
 OFF = dict(queue_ahead=0.0, relay_split=0.0, learn_drain=0.0)
@@ -45,6 +52,9 @@ POLICIES = {
     'risk +relay +queue': dict(risk_epsilon=0.01, queue_ahead=1.0, relay_split=1.0, learn_drain=0.0),
     'risk +relay +queue +learn': FULL,
     'oracle': dict(FULL, oracle=True),
+    'risk +relay +queue +learn +conformal': dict(FULL, risk_method=1.0),
+    'risk +relay +queue +learn -charger-aware': dict(FULL, charger_aware=0.0),   # same as full w/o chargers
+    'risk +relay +queue +learn +forget': dict(FULL, drain_forget=0.003),
     'fixed 20% +relay +queue': dict(risk_epsilon=0.0, queue_ahead=1.0, relay_split=1.0, learn_drain=0.0),
 }
 WARMUP = 50.0
@@ -110,12 +120,12 @@ def ci(xs):
     return statistics.mean(xs), T95.get(len(xs) - 1, 2.0) * statistics.stdev(xs) / len(xs) ** 0.5
 
 
-def main(seeds=range(1, 11)):
+def main(seeds=range(1, 11), only=None):
     print(f'seeds={len(seeds)}; values are mean +- 95% CI over seeds')
-    print(f'{"load":9} {"profile":9} {"policy":26} {"done":>11} {"d done vs fixed":>16} {"lost":>9} '
+    print(f'{"load":9} {"profile":9} {"policy":38} {"done":>11} {"d done vs fixed":>16} {"lost":>9} '
           f'{"handoffs":>12} {"relays":>6} {"service s":>10} {"p90 s":>7}')
     for lname, rate in LOADS.items():
-        for pname, pk in PROFILES.items():
+        for pname, pk in ((k, v) for k, v in PROFILES.items() if not only or k in only):
             base = None
             for name, ok in POLICIES.items():
                 ok = dict(ok); oracle = ok.pop('oracle', False)
@@ -124,10 +134,12 @@ def main(seeds=range(1, 11)):
                     base = rs
                 d = ci([a['done'] - b['done'] for a, b in zip(rs, base)]) if base else (float('nan'), 0)
                 f = lambda k: '%.1f+-%.1f' % ci([r[k] for r in rs])
-                print(f'{lname:9} {pname:9} {name:26} {f("done"):>11} {"%+.1f+-%.1f" % d:>16} {f("dead"):>9} '
+                print(f'{lname:9} {pname:9} {name:38} {f("done"):>11} {"%+.1f+-%.1f" % d:>16} {f("dead"):>9} '
                       f'{f("handoffs"):>12} {ci([r["relays"] for r in rs])[0]:6.1f} '
                       f'{ci([r["service"] for r in rs])[0]:10.1f} {ci([r["p90"] for r in rs])[0]:7.1f}', flush=True)
 
 
 if __name__ == '__main__':
-    main(range(1, 1 + (int(sys.argv[1]) if len(sys.argv) > 1 else 10)))
+    # optional 2nd argument: comma-separated profiles to run, e.g. chargers,drift
+    main(range(1, 1 + (int(sys.argv[1]) if len(sys.argv) > 1 else 10)),
+         sys.argv[2].split(',') if len(sys.argv) > 2 else None)

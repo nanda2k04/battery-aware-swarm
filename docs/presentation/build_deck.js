@@ -394,7 +394,7 @@ const label = (s, t, x, y, w, h, color, o = {}) => s.addText(t, { x, y, w, h, fo
   pres.addSection({ title: 'Proof' });
   s = pres.addSlide({ masterName: 'LIGHT', sectionTitle: 'Proof' });
   title(s, 'What has been verified');
-  [['49', 'automated tests (no ROS needed)', C.accent1], ['18', 'live ROS 2 robot nodes', C.accent3], ['PASS', 'end-to-end handoff after every change', C.accent5], ['10 × 8', 'seeded runs per profile in the ablation', C.accent2]].forEach((t, i) => {
+  [['89', 'automated tests (no ROS needed)', C.accent1], ['18', 'live ROS 2 robot nodes', C.accent3], ['PASS', 'end-to-end handoff after every change', C.accent5], ['10 × 8', 'seeded runs per profile in the ablation', C.accent2]].forEach((t, i) => {
     const x = 0.5 + i * 2.3;
     panel(s, x, 1.4, 2.1, 1.9);
     s.addText(t[0], { x, y: 1.55, w: 2.1, h: 0.9, align: 'center', fontSize: 40, bold: true, color: t[2], margin: 0, isTextBox: true, fontFace: 'Cambria' });
@@ -444,15 +444,39 @@ const label = (s, t, x, y, w, h, color, o = {}) => s.addText(t, { x, y, w, h, fo
     { x: 6.6, y: 1.45, w: 2.75, h: 3.0, fontSize: 13, color: C.text1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 8 });
   s.addNotes('This checks the novelty directly. For each epsilon we count, over every mission robots accepted, those that ended badly. It is an upper bound on real violations, because robots abort before they reach the floor. From 5% down the measured rate is at or below epsilon; at loose settings the robot-side abort keeps it near 1 to 2%. The refusals column shows the plan-versus-execution gap closing as the gate tightens. Caveat: epsilon is a model probability under a normal approximation, not a guarantee.');
 
+  s = pres.addSlide({ masterName: 'LIGHT', sectionTitle: 'Proof' });
+  title(s, 'Conformal gate: the promise holds');
+  s.addTable([
+    [th('Drain (ε = 1%)'), th('Gaussian', { align: 'center' }), th('Gaussian fitted', { align: 'center' }), th('Conformal', { align: 'center' })],
+    [td('Normal noise'), td('0.035%', { align: 'center' }), td('0.005%', { align: 'center' }), td('0.005%', { align: 'center', bold: true })],
+    [td('5% of missions ×1.5'), td('1.24%', { align: 'center' }), td('0.67%', { align: 'center' }), td('0.12%', { align: 'center', bold: true })],
+    [td('… and demanding'), td('3.22%', { align: 'center' }), td('1.71%', { align: 'center' }), td('0.62%', { align: 'center', bold: true })],
+  ], tableOpts(0.5, 1.3, 5.6, [1.7, 1.2, 1.5, 1.2], 0.42));
+  s.addText('Exact probability that an admitted mission ends below the 5% floor, averaged over admissions (5 seeds × 500 s, 18 robots).', { x: 0.5, y: 3.6, w: 5.6, h: 0.6, fontSize: 12, color: C.accent6, margin: 0, isTextBox: true, valign: 'top' });
+  panel(s, 6.4, 1.3, 3.1, 3.3);
+  s.addText(bullets(['Margin = conformal quantile of out-of-sample drain residuals: no Gaussian assumption', 'Saturated: 387 vs 374 jobs, 1.5 vs 5.9 handoffs, p90 53 vs 64 s', 'Trade-off: more cautious under demanding drain at normal load']),
+    { x: 6.6, y: 1.45, w: 2.75, h: 3.1, fontSize: 13, color: C.text1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 8 });
+  s.addNotes('Rare heavy missions make the drain heavy-tailed, and then mean plus z sigma under-covers: the Gaussian gate promised 1% and delivered 3.2% in the hardest profile. Fitting a Gaussian to the same data is not enough. The conformal gate uses the empirical quantile of residuals each measured before the robot learned from that mission, and stays under its promise. Coverage is on average over the fleet, not per robot, and residuals come only from completed missions; say both.');
+
+  s = pres.addSlide({ masterName: 'LIGHT', sectionTitle: 'Proof' });
+  title(s, 'Gazebo + Nav2, limited chargers');
+  panel(s, 0.5, 1.3, 4.4, 3.4);
+  s.addText(bullets(['25 × 15 m warehouse: shelf rows, 1.4 m aisles, 3 charging pads', 'Each robot: GPU lidar + its own full Nav2 stack', 'Same allocator and robot logic; Nav2 drives, Gazebo moves the body', 'Battery paid for the path actually driven; Nav2 path length feeds the abort check', '6 robots at real-time factor ≈ 1.0 on a 16 GB laptop']),
+    { x: 0.7, y: 1.45, w: 4.0, h: 3.2, fontSize: 13, color: C.text1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 6 });
+  panel(s, 5.1, 1.3, 4.4, 3.4);
+  s.addText(bullets(['K chargers per base; others queue on the pad rim', 'Charged idle robots leave the charger', 'Standby drain while waiting', 'Gate adds the expected queue at the end base', 'Conformal leads with chargers (361 vs 344 jobs) and under drift (387 vs 375)', 'Gazebo, 2 runs each: conformal 42.5 vs 36.5 jobs']),
+    { x: 5.3, y: 1.45, w: 4.0, h: 3.2, fontSize: 13, color: C.text1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 6 });
+  s.addNotes('The Gazebo mode keeps the decision logic and swaps only the legs: Nav2 plans around shelves and steers with lidar, Gazebo moves the robot, and the robot pays for the real path. That is a model mismatch the allocator never sees, which is exactly what the risk gate has to survive. Smoke and crash tests pass there. Limited chargers make waiting cost energy, and the gate budgets it.');
+
   s = pres.addSlide({ masterName: 'DARK', sectionTitle: 'Proof' });
   title(s, 'Limits and next steps', true);
   s.addText('Limits', { x: 0.5, y: 1.3, w: 4.2, h: 0.4, fontSize: 20, bold: true, color: C.accent2, margin: 0, isTextBox: true });
-  s.addText(bullets(['Open map: no shelves, aisles or global path planning', 'Unlimited chargers; linear battery model', 'Greedy central auction; a single point of failure',
-    'Relays cost capacity; learning adds no throughput yet', 'Rare losses remain from crowding (about 2 in 10 hard runs)']),
+  s.addText(bullets(['Shelves only in the Gazebo mode (about 6 robots on 16 GB)', 'Linear battery model; simple charger-queue estimate', 'Greedy central auction (restart-safe, but no failover)',
+    'Conformal coverage is fleet-average; aborted missions are censored', 'Relays cost capacity; conformal costs jobs under demanding drain']),
     { x: 0.5, y: 1.8, w: 4.2, h: 3.0, fontSize: 15, color: C.background1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 8 });
   s.addText('Next', { x: 5.2, y: 1.3, w: 4.3, h: 0.4, fontSize: 20, bold: true, color: C.accent1, margin: 0, isTextBox: true });
-  s.addText(bullets(['Chargers with queues; bid on expected wait', 'Shelves and aisles with a lane graph', 'Relay points at chargers, not equal legs',
-    'Robot state timeline and replay on the dashboard', 'Gazebo / Nav2, then real robots']),
+  s.addText(bullets(['Censoring-aware conformal update', 'Queueing model for the charger term; non-linear battery', 'Decentralised bidding with failover',
+    'Smarter relay points', 'Real robots']),
     { x: 5.2, y: 1.8, w: 4.3, h: 3.0, fontSize: 15, color: C.background1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 8 });
   s.addNotes('Be upfront: these are replaceable layers, and the decision logic in core can sit on top of a physics simulator unchanged. The next steps are listed in the study guide, section 13.');
 

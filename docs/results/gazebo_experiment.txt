@@ -1,0 +1,10 @@
+# scripts/gazebo_experiment.py 2 5  (2026-11-29; Gazebo Harmonic + Nav2 per robot, headless, 6 robots, eps 0.05)
+# 2 runs per policy only (unseeded): indicative, not significant
+6 robots, Gazebo + Nav2 headless, 90 s warm-up, 5.0 min measured, 2 runs per policy
+policy     run  jobs handoffs dead battery %
+gaussian     1    33        2    0      72.1
+gaussian     2    40        0    0      76.1
+gaussian   avg  36.5      1.0  0.0
+conformal    1    50        1    0      79.5
+conformal    2    35        0    0      87.7
+conformal  avg  42.5      0.5  0.0

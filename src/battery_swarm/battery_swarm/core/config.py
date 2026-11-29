@@ -25,6 +25,23 @@ class SwarmConfig:
     drain_noise: float = 0.1          # per-mission random drain change (std-dev, x1.0): payload/terrain
     risk_epsilon: float = 0.01        # allocator: accepted chance a mission ends below safety_floor;
                                       # 0 = legacy fixed `reserve` rule instead
+    risk_method: float = 0.0          # how the chance rule sizes the margin from observed drain residuals:
+                                      # 0 Gaussian with the assumed noise (default), 1 conformal quantile
+                                      # (distribution-free), 2 Gaussian fitted to the residuals
+    conformal_window: float = 500.0   # most recent fleet-wide residuals kept for methods 1 and 2
+    bays_per_base: float = 0.0        # chargers per base (the innermost bays); 0 = every bay charges
+                                      # (unlimited). Limited: robots queue for a free charger and a
+                                      # charged idle robot leaves the charger for a parking spot
+    idle_drain: float = 0.0           # standby battery %/s while queueing or parked away from a charger
+    charger_aware: float = 1.0        # allocator: budget the expected charger queue (standby drain)
+                                      # at the base a mission ends at (only with limited chargers)
+    drain_forget: float = 0.0         # allocator: variance added to each robot's drain belief before every
+                                      # update, so learning keeps following a drifting drain (0 = off)
+    drain_aging: float = 0.0          # simulator: each accepted mission makes the robot's drain x(1 + aging)
+    drain_common_amp: float = 0.0     # simulator: fleet-wide drain factor 1 + amp*sin(2 pi t / period),
+    drain_common_period: float = 300.0  # the same for every robot at time t (correlated, e.g. a hot day)
+    drain_spike_prob: float = 0.0     # simulator: chance a mission's hidden drain is spiked (heavy tail)
+    drain_spike_size: float = 0.5     # ... by this much: x(1 + size)
     dock_allowance: float = 100.0     # chance rule: map units of manoeuvring budgeted to get
                                       # into a bay past robots parked at a busy base
     learn_drain: float = 1.0          # 1: learn each robot's drain online and use it in the risk gate

@@ -455,6 +455,64 @@ auction plus online learning with unknown energy.
 
 ---
 
+## 7d. Conformal gate, limited chargers, drift (the paper extensions)
+
+**Conformal risk gate (`risk_method` 1).** The Gaussian gate assumes the drain multiplier is
+normal with a known spread. The conformal gate assumes nothing about its shape. After every
+completed mission the allocator stores a *residual*: observed drain ratio divided by what it
+expected for that robot *before* learning from this mission (so each residual is out-of-sample).
+It keeps a fleet-wide window of these. The margin is then `robot mean x q`, where q is the
+ceil((n+1)(1-eps))-th smallest residual -- the split-conformal quantile. With n >= 1/eps - 1
+samples this bounds the chance a mission's drain exceeds the margin by eps on average, for any
+residual distribution. Too few samples: it falls back to the Gaussian rule. Method 2 fits a
+Gaussian to the same residuals (the fair baseline).
+
+*Why it matters*: rare heavy missions (`drain_spike_prob` 5 %, x1.5) make the drain heavy-tailed.
+At eps 1 % the Gaussian gate's real violation rate becomes 1.24 % (spiky) and 3.22 % (spiky +
+demanding); the fitted Gaussian 0.67 % / 1.71 %; conformal 0.12 % / 0.62 % (exact per-admission
+probabilities, `docs/results/calibration_conformal.txt`). In the saturated ablation the full
+system with conformal completes 387 jobs vs 374 with the Gaussian gate, with 1.5 vs 5.9 handoffs
+and p90 service 53 vs 64 s (`docs/results/ablation_conformal.txt`). Under demanding drain at
+normal load it is more cautious and completes fewer jobs -- a trade-off to report. It is also the
+best saturated policy with limited chargers (360.8 vs 343.5 jobs) and under drift (386.5 vs 374.8,
+0.9 vs 5.7 handoffs), and in a short Gazebo comparison (42.5 vs 36.5 jobs over 2 runs each).
+
+*Limited-charger results*: with 6 chargers for 18 robots, robots lost per saturated run fell from
+about 5.6 to about 0.5 after three queue fixes found by tracing deaths: a low robot used to cross the
+map to a far free charger and die (now it only goes if it can reach it), a robot kept a stale "go park"
+spot through a task (a task now cancels it), and waiting robots stood among the chargers so free ones
+looked taken (nobody waits inside the charger zone now). The charger-aware gate term gives a small,
+non-significant gain (343.5 vs 337.4 jobs). Forgetting (`drain_forget`) did not help under drift: it
+chased short swings of the fleet-wide factor and raised handoffs (26 vs 5.7).
+
+**Limited chargers (`bays_per_base` K, `idle_drain`).** Only the K innermost bays per base
+charge. A returning robot takes the nearest free charger at any base, or queues on the pad rim
+and pays standby drain while it waits. A charged idle robot leaves the charger for a rim spot so
+others can charge. The allocator's *charger-aware gate* adds the standby energy of the expected
+queue at the base a mission ends next to: (robots charging or heading there - K + 1) x one charge
+slot (35 -> 80 % at the charge rate) x idle_drain.
+
+**Drift and correlated drain.** `drain_aging` makes each robot's battery hungrier every mission;
+`drain_common_amp/period` adds a fleet-wide factor that rises and falls over time (a hot spell
+hits every robot at once). `drain_forget` adds a little variance to each robot's belief before
+every update, so the learner keeps following a drifting drain instead of freezing on its past.
+
+## 7e. Gazebo + Nav2 mode
+
+`ros2 launch battery_swarm swarm_gazebo.launch.py robots:=6 gui:=true` runs the same allocator,
+robot brains and dashboard in a Gazebo Harmonic warehouse (25 x 15 m, shelf rows with 1.4 m
+aisles, three charging pads). Each robot is a cylinder with a GPU lidar and its **own full Nav2
+stack** (NavFn planner, Regulated Pure Pursuit controller, behaviours, BT navigator); one map
+server is shared. The only difference from the kinematic mode is how a robot *moves*:
+`RobotModel._move()` just requests a goal (`nav_goal`), `robot_node` sends it to Nav2 as
+NavigateToPose, the real pose comes back from Gazebo (`sync_pose`, which also charges battery for
+the distance actually driven), and arrival is Nav2's success (`nav_succeeded`). Nav2's
+`distance_remaining` feeds the abort check, so a robot heading around a shelf budgets the real
+path. Unreachable goals: a returning robot blocks that bay and picks another; a task point that
+fails three times is given back as `unreachable`. Everything runs on Gazebo's clock. 6 robots run
+at a real-time factor of about 1.0 on a 24-thread, 16 GB laptop. `scripts/gazebo_experiment.py`
+compares gate methods there (headless).
+
 ## 8. ROS interface reference
 
 ### Topics
@@ -528,7 +586,7 @@ src/
     │   ├── dashboard_node.py      #    HTTP server (stdlib) + ROS subscriptions/clients
     │   └── web/index.html         #    the single-page dashboard
     ├── launch/swarm.launch.py     # starts allocator + dashboard + N robots, spread around the bases
-    └── test/test_core.py          # 54 tests
+    └── test/test_core.py          # 89 tests
 scripts/smoke_test.py, smoke.sh    # end-to-end handoff check on the live ROS system
 scripts/compare_policies.py        # headless ablation with confidence intervals
 scripts/risk_calibration.py        # does the risk gate keep its promise?
@@ -634,7 +692,7 @@ factor so the load scales with the speed. Default is 3× (`SIM_SPEED` env /
 
 | Layer | How |
 |---|---|
-| Unit + headless (no ROS) | `pytest src/battery_swarm/test` — **54 tests**: energy (return trip, loaded leg), task kinds, transport load→carry→unload, set-down and carry-on, robot (refuse, abort, recharge, idle top-up, charging at 0 %), allocator (skip low battery, defer, infeasible, reassign, no refuse/re-offer loop), risk gate (margin grows with mission, ε ordering, ε = 0 legacy), finish-time queueing (near busy robot beats far idle one; both missions budgeted; abort releases the queued task), relays (legs serviceable, unblock in order, count once, relay points off the pads), drain learning (hungry vs efficient robot learned; gate changes per robot), free-bay docking (walled-in inner bay), collision avoidance, liveness (lost assignment re-auctioned after a grace period; silent robot dropped and its task re-auctioned; it rejoins when it reports again; a late give-back from a dropped robot is ignored), 18-robot swarm runs |
+| Unit + headless (no ROS) | `pytest src/battery_swarm/test` — **89 tests**: energy (return trip, loaded leg), task kinds, transport load→carry→unload, set-down and carry-on, robot (refuse, abort, recharge, idle top-up, charging at 0 %), allocator (skip low battery, defer, infeasible, reassign, no refuse/re-offer loop), risk gate (margin grows with mission, ε ordering, ε = 0 legacy), finish-time queueing (near busy robot beats far idle one; both missions budgeted; abort releases the queued task), relays (legs serviceable, unblock in order, count once, relay points off the pads), drain learning (hungry vs efficient robot learned; gate changes per robot), free-bay docking (walled-in inner bay), collision avoidance, liveness (lost assignment re-auctioned after a grace period; silent robot dropped and its task re-auctioned; it rejoins when it reports again; a late give-back from a dropped robot is ignored), conformal gate (quantile, fallback, window size), spiky/aging/fleet-wide drain, forgetting, limited chargers (queue, standby drain, vacate when charged, charger-aware gate), warehouse layout (tasks and relays clear of shelves), Nav2-driven motion (goal requests, real-path energy, unreachable goals, path-length abort), Gazebo run files, launch overrides, state file, task pruning, 18-robot swarm runs |
 | Does the gate keep its promise? | `scripts/risk_calibration.py` |
 | Which feature helps how much? | `scripts/compare_policies.py` (ablation, 95 % CIs) |
 | End-to-end on real ROS 2 | `scripts/smoke.sh`: force a working robot to 8 %, require it gives the task back and a *different* robot completes it — PASS after every change |
@@ -720,20 +778,28 @@ a normal approximation, not a guarantee.
   bad endings slightly exceeds ε under demanding drain for that reason.
 - **Rare robot losses remain** in demanding runs (about 2 in 10 runs of 18 robots), from the
   reactive planner circling in a crowd — not from the energy estimate.
-- **Chargers are unlimited** — 20 bays per base, no queue or contention for chargers.
+- **Chargers are unlimited by default** — 20 bays per base. With `bays_per_base` > 0 robots
+  queue for a charger (see §7d); the queue estimate in the gate is a simple slot count, not a
+  queueing model.
 - **One queued task per robot**, relays split only into equal straight-line legs, and work
   already done on a scan or restock is not kept when a robot gives it back (loads are).
 - **Energy model is linear** in distance; real batteries are non-linear (load, payload, temperature).
 - **Allocator is a single point of failure** (centralised auctioneer). A fully
   decentralised version would have robots bid peer-to-peer.
-- **No persistence**: restart = fresh state.
+- **Persistence is optional** (`state_file`): tasks and learned drains survive an allocator
+  restart; without it a restart is a fresh state.
+- **Conformal coverage is marginal**, over the fleet, not per robot; residuals come only from
+  completed missions (aborted ones are censored), and the gate itself shapes which missions are
+  admitted, so the exchangeability the guarantee assumes holds only approximately.
+- **Gazebo mode**: about 6 robots on 16 GB (one Nav2 stack each), cylinder robots driven by
+  velocity commands, energy from our linear model on the real driven path (not Gazebo's battery
+  plugin); native Jazzy only (the Docker image is Humble without Nav2).
 
 ### Natural extensions
 
-Charger queues (k chargers per base, pick a base by travel + expected wait); shelves and aisles
-with a lane graph and A*; non-linear (CC-CV) charging; decentralised bidding; per-robot state
-timeline and battery history on the dashboard; replay via `ros2 bag` + Foxglove; task deadlines;
-Gazebo/Nav2 integration.
+Non-linear (CC-CV) charging and a Peukert battery; decentralised bidding (CBBA) with allocator
+failover; a censoring-aware conformal update; a queueing model for the charger term; per-robot
+state timeline on the dashboard; replay via `ros2 bag` + Foxglove; task deadlines; real hardware.
 
 ---
 

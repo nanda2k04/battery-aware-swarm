@@ -22,6 +22,7 @@ from std_srvs.srv import SetBool
 
 from battery_swarm.core.energy import BAYS_PER_BASE, bay_point
 from battery_swarm.core.config import SwarmConfig
+from battery_swarm.core.layout import WAREHOUSE_SHELVES
 from battery_swarm.core.tasks import KINDS
 from swarm_interfaces.msg import BatteryOverride, SwarmEvent, SwarmState
 from swarm_interfaces.srv import AddTask
@@ -41,6 +42,11 @@ class DashboardNode(Node):
         super().__init__('dashboard_node')
         self.declare_parameter('port', 8080)
         self.declare_parameter('sim_speed', 3.0)
+        self.declare_parameter('layout', 'open')          # 'warehouse': draw the shelves
+        self.declare_parameter('speed_locked', False)     # Gazebo sets the pace
+        self.speed_locked = bool(self.get_parameter('speed_locked').value)
+        self.obstacles = ([list(r) for r in WAREHOUSE_SHELVES]
+                          if self.get_parameter('layout').value == 'warehouse' else [])
         self.state = None
         self.events = deque(maxlen=60)
         self.history = deque(maxlen=120)       # one sample per wall-clock second
@@ -110,7 +116,8 @@ class DashboardNode(Node):
         with self.lock:
             return {**(self.state or {'robots': [], 'tasks': [], 'bases': [], 'stats': {}}),
                     'events': list(self.events), 'history': list(self.history),
-                    'kinds': self.kinds, 'limits': self.limits}
+                    'kinds': self.kinds, 'limits': self.limits,
+                    'obstacles': self.obstacles, 'speed_locked': self.speed_locked}
 
     def _call(self, client, req, timeout=2.0):
         if not client.wait_for_service(timeout_sec=timeout):
@@ -139,6 +146,8 @@ class DashboardNode(Node):
         return {'ok': bool(res and res.success)}
 
     def set_speed(self, speed):
+        if self.speed_locked and float(speed) != 1.0:
+            return {'ok': False, 'message': 'speed is set by Gazebo (sim time)'}
         self.speed_pub.publish(Float64(data=max(0.1, min(20.0, float(speed)))))
         return {'ok': True}
 

@@ -721,3 +721,426 @@ def test_late_release_from_dropped_robot_does_not_undo_reauction():
     handoffs = a.handoff_count
     a.on_released(1, t.id, 30.0)                      # R1 wakes up and gives back its old copy
     assert t.status == ASSIGNED and t.assigned_to == 2 and a.handoff_count == handoffs
+
+
+# --- conformal risk gate and heavy-tailed drain --------------------------------
+
+def _fill_residuals(a, values):
+    for v in values:
+        a.residuals.append(v)
+
+
+def test_conformal_multiplier_is_the_conformal_quantile_of_residuals():
+    cfg = SwarmConfig(risk_method=1.0, risk_epsilon=0.01, learn_drain=0.0)
+    a = Allocator(cfg, BASES)
+    _fill_residuals(a, [1.0 + i / 1000 for i in range(199)])     # 1.000 .. 1.198
+    k = math.ceil((199 + 1) * (1 - 0.01))                        # 198th smallest
+    assert abs(a.gate_multiplier(1) - a.energy.drain_mean * (1.0 + (k - 1) / 1000)) < 1e-9
+
+
+def test_conformal_falls_back_to_gaussian_until_it_has_enough_residuals():
+    a = Allocator(SwarmConfig(risk_method=1.0, risk_epsilon=0.01), BASES)
+    _fill_residuals(a, [1.0] * 98)                               # needs >= 99 at eps 0.01
+    assert a.gate_multiplier(1) is None
+    a.residuals.append(1.0)
+    assert a.gate_multiplier(1) is not None
+
+
+def test_gaussian_method_ignores_residuals():
+    a = Allocator(SwarmConfig(risk_method=0.0), BASES)
+    _fill_residuals(a, [1.0] * 500)
+    assert a.gate_multiplier(1) is None
+
+
+def test_learning_records_an_out_of_sample_residual():
+    a = _learning_run(1.15, missions=3)
+    assert len(a.residuals) == 3 and all(0.5 < r < 2.0 for r in a.residuals)
+
+
+def test_drain_spike_scales_the_hidden_mission_drain():
+    cfg = SwarmConfig(drain_noise=0.0, drain_spike_prob=1.0, drain_spike_size=0.5)
+    r = RobotModel(1, 100, 300, cfg, BASES)
+    assert r.assign(TaskSpec(1, 300, 300, 2.0, 1, PICK)) == []
+    assert abs(r.mission_drain - 1.5) < 1e-9
+
+
+def test_spikes_off_keeps_the_random_stream_unchanged():
+    a = RobotModel(1, 100, 300, SwarmConfig(), BASES)
+    b = RobotModel(1, 100, 300, SwarmConfig(drain_spike_prob=0.0), BASES)
+    a.assign(TaskSpec(1, 300, 300, 2.0, 1, PICK)); b.assign(TaskSpec(1, 300, 300, 2.0, 1, PICK))
+    assert a.mission_drain == b.mission_drain
+
+
+def _violation_rate(method, rng, train=2000, test=20000, p=0.05, size=0.5, eps=0.01):
+    """Residuals are mission-drain factors with rare spikes; how often does a fresh
+    mission's factor exceed what the gate budgeted?"""
+    def draw():
+        f = max(0.5, rng.gauss(1.0, 0.1))
+        return f * (1 + size) if rng.random() < p else f
+    cfg = SwarmConfig(risk_method=method, risk_epsilon=eps, learn_drain=0.0,
+                      drain_variance=0.0, drain_noise=0.1, conformal_window=train)
+    a = Allocator(cfg, BASES)
+    _fill_residuals(a, [draw() for _ in range(train)])
+    m = a.gate_multiplier(1)
+    if m is None:                                                # Gaussian with the assumed noise
+        m = a.energy.drain_mean + a.energy.z * a.energy.drain_sd
+    return sum(draw() > m for _ in range(test)) / test
+
+
+def test_conformal_keeps_its_promise_under_rare_spikes_and_gaussian_does_not():
+    rng = random.Random(7)
+    assert _violation_rate(1.0, rng) <= 0.015                    # conformal: about eps
+    assert _violation_rate(2.0, rng) > 0.025                     # Gaussian fit to the same data
+    assert _violation_rate(0.0, rng) > 0.025                     # Gaussian with assumed noise
+
+
+# --- warehouse layout and Nav2-driven (external) motion -------------------------
+
+from battery_swarm.core.layout import WAREHOUSE_SHELVES, SHELF_CLEAR, inside
+
+
+def test_task_points_stay_clear_of_shelves():
+    rng = random.Random(3)
+    for _ in range(400):
+        kw = random_task(rng, obstacles=WAREHOUSE_SHELVES)
+        pts = [(kw['x'], kw['y'])] + ([kw['drop']] if kw['drop'] else [])
+        assert not any(inside(x, y, WAREHOUSE_SHELVES, SHELF_CLEAR) for x, y in pts)
+
+
+def test_relay_points_are_pushed_out_of_shelves():
+    a = Allocator(SwarmConfig(**DEMANDING), BASES, obstacles=WAREHOUSE_SHELVES)
+    x0, y0, x1, y1 = WAREHOUSE_SHELVES[1]                       # the middle segment of the top row
+    row = (y0 + y1) / 2                                         # straight route runs through it
+    t = a.add_task(x0 - 30, row, 1, 4.0, kind=TRANSPORT, drop=(x1 + 30, row))
+    a.update_robot(RobotModel(1, *bay_point(BASES[0], 1), SwarmConfig(**DEMANDING), BASES).view())
+    a.plan()
+    legs = [r for r in a.tasks.values() if r.root == t.id]
+    assert len(legs) > 1
+    for leg in legs:
+        assert not inside(leg.x, leg.y, WAREHOUSE_SHELVES, SHELF_CLEAR / 2)
+
+
+def _nav_robot():
+    r = RobotModel(1, 300, 300, SwarmConfig(drain_noise=0.0), BASES, drain_factor=1.0)
+    r.external_nav = True
+    return r
+
+
+def test_external_nav_requests_a_goal_and_does_not_move_itself():
+    r = _nav_robot()
+    assert r.assign(TaskSpec(1, 600, 300, 2.0, 1, PICK)) == []
+    b0 = r.battery
+    r.step(0.1)
+    assert r.nav_goal == (600, 300) and (r.x, r.y) == (300, 300) and r.battery == b0
+
+
+def test_external_nav_charges_energy_for_the_path_actually_driven():
+    r = _nav_robot()
+    r.sync_pose(300, 300)                                       # the node always syncs before stepping
+    r.assign(TaskSpec(1, 600, 300, 2.0, 1, PICK))
+    r.step(0.1)
+    b0 = r.battery
+    r.sync_pose(340, 330)                                       # Nav2 drove 50 units (a detour)
+    assert abs((b0 - r.battery) - 50 * CFG.energy_per_unit) < 1e-9
+
+
+def test_external_nav_arrives_only_when_nav2_reports_success():
+    r = _nav_robot()
+    r.assign(TaskSpec(1, 600, 300, 2.0, 1, PICK))
+    r.step(0.1)
+    r.sync_pose(599, 301)
+    r.step(0.1)
+    assert r.state == EXECUTING                                 # close, but Nav2 hasn't said so
+    r.nav_succeeded((600, 300))
+    r.step(0.1)
+    assert r.state == WORKING and r.nav_goal is None            # working: no navigation request
+
+
+def test_external_nav_returning_robot_requests_a_bay():
+    r = _nav_robot()
+    r.set_battery(20.0)
+    r.step(0.1)                                                 # idle, low -> heads home
+    r.step(0.1)                                                 # ...and asks for a bay
+    assert r.state == RETURNING and r.nav_goal is not None
+    assert min(math.hypot(r.nav_goal[0] - bx, r.nav_goal[1] - by) for bx, by in BASES) < 110
+
+
+# --- Gazebo support files -------------------------------------------------------
+
+def test_gazebo_coordinates_round_trip_and_flip_y():
+    from battery_swarm.gazebo_sim import to_map, to_world
+    X, Y = to_world(100, 50)                       # near the top of the dashboard map
+    assert abs(X - 2.5) < 1e-9 and abs(Y - 13.75) < 1e-9      # ...is high Y in Gazebo
+    assert all(abs(a - b) < 1e-9 for a, b in zip(to_map(X, Y), (100, 50)))
+
+
+def test_gazebo_run_files_are_valid_for_ros(tmp_path):
+    import yaml
+    from battery_swarm.gazebo_sim import MAP_RES, S, write_run_files
+    paths = write_run_files(str(tmp_path), 2)
+    for p in paths['nav2'] + [paths['bridge']]:
+        text = open(p).read()
+        assert '&id' not in text and '*id' not in text            # ROS rejects YAML aliases
+        yaml.safe_load(text)
+    raw = open(tmp_path / 'warehouse.pgm', 'rb').read().split(b'\n', 3)
+    cols, rows = map(int, raw[1].split())
+    cell = lambda x, y: raw[3][int((y * S) / MAP_RES) * cols + int((x * S) / MAP_RES)]   # map units
+    x0, y0, x1, y1 = WAREHOUSE_SHELVES[0]
+    assert cell((x0 + x1) / 2, (y0 + y1) / 2) == 0                # shelf: occupied
+    assert cell(500, 300) == 254                                  # base: free
+    assert 'robot_2' in open(paths['world']).read()
+
+
+# --- Nav2 backend robustness (review fixes) ---------------------------------------
+
+def test_first_pose_sync_snaps_without_charging():
+    r = _nav_robot()                                            # model believes (300, 300)
+    b0 = r.battery
+    r.sync_pose(700, 100)                                       # Gazebo says it is elsewhere
+    assert (r.x, r.y) == (700, 100) and r.battery == b0
+
+
+def test_unreachable_bay_is_blocked_and_another_is_chosen():
+    r = _nav_robot()
+    r.sync_pose(300, 300)
+    r.set_battery(20.0)
+    r.step(0.1); r.step(0.1)
+    first = r.nav_goal
+    assert r.state == RETURNING and first is not None
+    assert r.nav_failed(first) == []                            # Nav2 couldn't get in
+    r.step(0.1)
+    assert r.nav_goal is not None and r.nav_goal != first
+
+
+def test_unreachable_task_is_given_back_after_repeated_failures():
+    r = _nav_robot()
+    r.sync_pose(300, 300)
+    r.assign(TaskSpec(4, 600, 300, 2.0, 1, PICK))
+    r.step(0.1)
+    goal = r.nav_goal
+    assert r.nav_failed(goal) == [] and r.nav_failed(goal) == []
+    ev = r.nav_failed(goal)
+    assert ev == [('released', 4, 'unreachable', None)] and r.state == IDLE and r.task is None
+
+
+def test_returning_robot_keeps_its_bay_while_it_stays_free():
+    r = _nav_robot()
+    r.sync_pose(300, 300)
+    r.set_battery(20.0)
+    r.step(0.1); r.step(0.1)
+    first = r.nav_goal
+    for _ in range(30):                                         # several 1 s retargets
+        r.step(0.1)
+        r.sync_pose(r.x + 1, r.y)                               # creeping along: nearest bay may change
+    assert r.nav_goal == first
+
+
+# --- ponytail review fixes ----------------------------------------------------------
+
+def test_abort_check_uses_nav2_path_length_around_a_shelf():
+    r = _nav_robot()
+    r.sync_pose(180, 110)                                       # aisle between two shelf rows
+    r.set_battery(22.0)                                         # enough for the straight-line mission
+    assert r.assign(TaskSpec(5, 180, 40, 0.5, 1, PICK)) == []   # straight line: easily affordable
+    r.step(0.1)
+    assert r.state == EXECUTING
+    r.nav_feedback(r.nav_goal, 330.0)                           # Nav2: 330 units around the shelf end
+    ev = r.step(0.1)
+    assert ev and ev[0][:3] == ('released', 5, 'low_battery')
+
+
+def test_conformal_window_is_big_enough_for_small_epsilon():
+    a = Allocator(SwarmConfig(risk_method=1.0, risk_epsilon=0.001), BASES)
+    assert a.residuals.maxlen >= 1000                           # needs >= 999 samples at eps 0.001
+
+
+def test_spikes_do_not_compound_without_mission_noise():
+    r = RobotModel(1, 100, 300, SwarmConfig(drain_noise=0.0, drain_spike_prob=1.0, drain_spike_size=0.5), BASES)
+    for tid in (1, 2, 3):
+        assert r.assign(TaskSpec(tid, 300, 300, 2.0, 1, PICK)) == []
+        r.task, r.state = None, IDLE
+    assert abs(r.mission_drain - 1.5) < 1e-9
+
+
+# --- limited chargers with a queue (C3) -------------------------------------------
+
+LIMITED = dict(bays_per_base=2.0, idle_drain=0.05, drain_noise=0.0)
+
+
+def _chargers(k=2):
+    return [bay_point(b, i) for b in BASES for i in range(1, k + 1)]
+
+
+def test_returning_robot_queues_when_every_charger_is_taken_then_charges():
+    cfg = SwarmConfig(**LIMITED)
+    r = RobotModel(1, 300, 300, cfg, BASES)
+    r.set_battery(30.0)
+    busy = _chargers()                                          # someone on every charger
+    for _ in range(200):
+        r.step(0.1, busy)
+    assert r.state == RETURNING and r.bay is None               # waiting, not charging
+    free = busy[1:]                                             # one charger frees up
+    for _ in range(300):
+        r.step(0.1, free)
+        if r.state == CHARGING:
+            break
+    assert r.state == CHARGING and r.bay == busy[0]
+
+
+def test_queueing_robot_pays_standby_drain():
+    cfg = SwarmConfig(**LIMITED)
+    r = RobotModel(1, *bay_point(BASES[1], 9), cfg, BASES)     # near base 2, all chargers taken
+    r.set_battery(30.0)
+    r.step(0.1, _chargers())
+    b0 = r.battery
+    for _ in range(100):
+        r.step(0.1, _chargers())
+    assert b0 - r.battery > 0.4                                 # ~10 s x 0.05 %/s (plus a little driving)
+
+
+def test_charged_idle_robot_leaves_the_charger_when_chargers_are_limited():
+    cfg = SwarmConfig(**LIMITED)
+    r = RobotModel(1, *bay_point(BASES[0], 1), cfg, BASES)     # parked on a charger, full battery
+    assert r.bay is not None
+    for _ in range(100):
+        r.step(0.1)
+    assert r.bay is None and r.state == IDLE
+    assert min(math.hypot(r.x - c[0], r.y - c[1]) for c in _chargers()) > 50
+
+
+def test_robot_on_a_bay_that_is_not_a_charger_does_not_charge():
+    cfg = SwarmConfig(**LIMITED)
+    r = RobotModel(1, *bay_point(BASES[0], 9), cfg, BASES)     # bay 9: not one of the 2 chargers
+    r.set_battery(60.0)
+    for _ in range(20):
+        r.step(0.1)
+    assert r.battery <= 60.0
+
+
+def test_charger_aware_gate_budgets_the_queue_at_the_end_base():
+    busy = [RobotModel(10 + i, *c, SwarmConfig(**LIMITED), BASES) for i, c in enumerate(_chargers())]
+    for b in busy:
+        b.state = CHARGING
+    def need(aware):
+        cfg = SwarmConfig(**LIMITED, charger_aware=aware)
+        a = Allocator(cfg, BASES)
+        a.update_robot(RobotModel(1, 300, 300, cfg, BASES).view())
+        for b in busy:
+            a.update_robot(b.view())
+        t = a.add_task(450, 300, 1, 3.0)
+        return a._bid(a.robots[1], t)[1]
+    assert need(1.0) > need(0.0)                                # waiting for a charger costs standby energy
+
+
+def test_unlimited_chargers_keep_the_old_behaviour():
+    r = RobotModel(1, *bay_point(BASES[0], 1), SwarmConfig(drain_noise=0.0), BASES)
+    for _ in range(50):
+        r.step(0.1)
+    assert r.bay is not None                                    # stays parked and charging as before
+
+
+# --- drifting and correlated drain (C5) ------------------------------------------
+
+def test_forgetting_keeps_the_drain_belief_able_to_track_a_change():
+    def belief_after(forget):
+        a = Allocator(SwarmConfig(drain_forget=forget), BASES)
+        b = a.belief(1)
+        for ratio in [1.0] * 30 + [1.4] * 10:                   # the robot's battery wears out
+            if forget > 0:
+                b.var += forget
+            b.observe(ratio, 0.01)
+        return b.mean
+    assert belief_after(0.01) > belief_after(0.0) + 0.1         # forgetting follows the new drain
+
+
+def test_allocator_applies_forgetting_when_it_learns():
+    a = _learning_run(1.15, missions=3)
+    plain = a.belief(1).var
+    cfg = SwarmConfig(drain_noise=0.0, drain_forget=0.01)
+    a2 = Allocator(cfg, BASES)
+    r = RobotModel(1, *bay_point(BASES[1], 1), cfg, BASES, drain_factor=1.15)
+    rng = random.Random(0)
+    for _ in range(3):
+        t = a2.add_task(rng.uniform(560, 900), rng.uniform(60, 160), 3, 3.0, kind=PICK)
+        r.set_battery(100.0); a2.update_robot(r.view())
+        for asg in a2.plan()[0]:
+            r.assign(spec_of(asg.task))
+        for _ in range(800):
+            a2.update_robot(r.view()); ev = r.step(0.1)
+            for kind, tid, *_ in ev:
+                if kind == 'completed':
+                    a2.on_completed(1, tid)
+            if ev:
+                break
+        a2.update_robot(r.view())
+    assert a2.belief(1).var > plain                             # stays less certain: can follow drift
+
+
+def test_battery_aging_makes_each_mission_hungrier():
+    r = RobotModel(1, 100, 300, SwarmConfig(drain_noise=0.0, drain_aging=0.01), BASES, drain_factor=1.0)
+    for tid in (1, 2, 3):
+        r.assign(TaskSpec(tid, 300, 300, 2.0, 1, PICK)); r.task, r.state = None, IDLE
+    assert abs(r.drain_factor - 1.01 ** 3) < 1e-9
+
+
+def test_common_drain_factor_is_shared_and_varies_over_time():
+    cfg = SwarmConfig(drain_noise=0.0, drain_common_amp=0.2, drain_common_period=40.0)
+    a, b = RobotModel(1, 100, 300, cfg, BASES), RobotModel(2, 500, 300, cfg, BASES)
+    for r in (a, b):
+        for _ in range(100):                                    # 10 s = a quarter period: peak
+            r.step(0.1)
+        r.assign(TaskSpec(r.id, 300, 300, 2.0, 1, PICK))
+    assert abs(a.mission_drain - 1.2) < 1e-6 and abs(b.mission_drain - 1.2) < 1e-6
+
+
+# --- engineering: launch overrides, task pruning, allocator state file -----------
+
+def test_launch_overrides_parse_known_fields_and_reject_typos():
+    from battery_swarm.ros_params import parse_overrides
+    assert parse_overrides('risk_method=1, bays_per_base=2') == {'risk_method': 1.0, 'bays_per_base': 2.0}
+    assert parse_overrides('') == {}
+    try:
+        parse_overrides('risk_methd=1')
+        assert False, 'typo accepted'
+    except ValueError:
+        pass
+
+
+def test_finished_tasks_are_pruned_so_memory_stays_bounded():
+    a = Allocator(CFG, BASES)
+    for _ in range(6000):
+        a.add_task(300, 300, 1, 2.0).status = COMPLETED
+    open_task = a.add_task(300, 300, 1, 2.0)
+    a.plan()
+    assert len(a.tasks) <= 5001 and open_task.id in a.tasks
+
+
+def test_allocator_state_round_trips_through_a_file(tmp_path):
+    a = _learning_run(1.3, missions=4)
+    t = a.add_task(400, 200, 2, 3.0, kind=TRANSPORT, drop=(700, 200))
+    path = tmp_path / 'alloc.json'
+    a.save(str(path))
+    b = Allocator(SwarmConfig(drain_noise=0.0), BASES)
+    b.load(str(path))
+    assert b.tasks[t.id].drop == (700, 200) and b.tasks[t.id].kind == TRANSPORT
+    assert abs(b.belief(1).mean - a.belief(1).mean) < 1e-12 and b.belief(1).n == a.belief(1).n
+    assert b.add_task(1, 1, 1, 1.0).id == t.id + 1               # ids continue, never reused
+
+
+def test_low_robot_queues_at_its_base_instead_of_crossing_the_map_to_a_free_charger():
+    cfg = SwarmConfig(**LIMITED)
+    r = RobotModel(1, 470, 270, cfg, BASES, drain_factor=1.2)   # next to base 2, battery low
+    r.set_battery(9.0)
+    taken = [c for c in _chargers() if math.hypot(c[0] - 500, c[1] - 300) < 80]   # base 2 full
+    taken += [c for c in _chargers() if c[0] > 700]                                # base 3 full
+    r.step(0.1, taken); r.step(0.1, taken)
+    assert r.state == RETURNING and r._base_target is None       # queue here: base 1 is too far
+
+
+def test_task_cancels_a_pending_move_to_a_parking_spot():
+    cfg = SwarmConfig(**LIMITED)
+    r = RobotModel(1, *bay_point(BASES[2], 1), cfg, BASES)     # on a charger at base 3, full
+    r.step(0.1)
+    assert r._park is not None                                  # leaving for the ring
+    assert r.assign(TaskSpec(7, 300, 100, 2.0, 1, PICK)) == []
+    assert r._park is None                                      # after the task: no trip back to base 3
