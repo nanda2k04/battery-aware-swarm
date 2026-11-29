@@ -1,18 +1,12 @@
-"""Declare/read the shared SwarmConfig + base list as ROS parameters."""
+"""Declare/read every SwarmConfig field as a ROS parameter."""
 from dataclasses import fields
 
-from .core.config import DEFAULT_BASES, SwarmConfig
+from .core.config import SwarmConfig
 
 
-def load_config(node):
-    defaults = SwarmConfig()
+def load_config(node) -> SwarmConfig:
     kwargs = {}
     for f in fields(SwarmConfig):
-        node.declare_parameter(f.name, getattr(defaults, f.name))
+        node.declare_parameter(f.name, f.default)
         kwargs[f.name] = float(node.get_parameter(f.name).value)
-
-    flat = [c for b in DEFAULT_BASES for c in b]
-    node.declare_parameter('base_xy', flat)
-    xy = list(node.get_parameter('base_xy').value)
-    bases = [(float(xy[i]), float(xy[i + 1])) for i in range(0, len(xy) - 1, 2)]
-    return SwarmConfig(**kwargs), bases
+    return SwarmConfig(**kwargs)

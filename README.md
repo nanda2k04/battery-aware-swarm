@@ -7,7 +7,7 @@ identical; tasks are not — **pick**, **transport** (pickup → drop-off, carry
 The default floor is a **structured warehouse**: receiving, packing and shipping docks along one
 wall, reserve and forward-pick rack blocks with one-way aisles, and chargers placed next to the
 work (at the rack ends by the docks and mid-floor, plus a row on the back wall). Tasks appear where that work happens, and robots drive along the aisles (racks are
-solid). `LAYOUT=open` gives the original open floor.
+solid).
 
 Before a robot takes a task the whole mission is costed: travel to the task + its work + the
 loaded carry + the trip back to a charger. A robot is admitted only if the chance it ends that
@@ -33,7 +33,7 @@ into **planned relay legs**.
 | `docs/REFERENCES.md`                        | The 7 papers the project builds on                                                 |
 | `docs/presentation/`                        | Presentation deck (22 slides, speaker notes) and the script that builds it         |
 | `docs/paper/`                               | IEEE-format paper (.tex + .pdf)                                                    |
-| `docs/results/`                             | Raw results of the policy comparison and risk calibration                          |
+| `docs/results/`                             | Raw results of the policy comparison and risk calibration (earlier open-floor version) |
 
 ## Run (Docker, works on macOS and Linux)
 
@@ -63,7 +63,6 @@ base image exists for both x86-64 and ARM, and Docker picks the right one automa
 
 Change the fleet size with `ROBOTS=20 docker compose up`, and the simulation speed
 with `SIM_SPEED=5` (also switchable live from the dashboard: 1x / 3x / 5x; 3x is the default and plenty).
-`LAYOUT=open docker compose up` runs the original open floor instead of the warehouse.
 
 In the dashboard, click a robot or task on the map (or a table row) to select it. Zoom the map
 with the − / + buttons, a pinch, ⌘/Ctrl + scroll or a double-click (100–400 %), and drag to move
@@ -101,7 +100,7 @@ PYTHONPATH=src/battery_swarm .venv/bin/python -m pytest src/battery_swarm/test
 ## How the cost works
 
 - `mission_energy = travel(robot→pickup) + work + 1.35·travel(pickup→drop-off) + travel(end→charger)`,
-  where every travel is the **route length** (warehouse: along the aisles; open floor: straight)
+  where every travel is the **route length** along the aisles
 - Allocator: robot is eligible only if the chance of finishing the mission (incl. the
   trip back) below the 5% safety floor is at most `risk_epsilon` (1%), given its uncertainty
   about each robot's real drain — so longer missions need more spare battery. Set
@@ -110,11 +109,11 @@ PYTHONPATH=src/battery_swarm .venv/bin/python -m pytest src/battery_swarm/test
 - Robot: re-checks its remaining mission every tick with its *own* (unknown to
   the allocator) drain rate; aborts below a 5% safety floor.
 - A robot that gave a task back isn't re-offered it until it has gained 10% battery.
-- Idle robots under 35% go charge (or after 2 s idle away from base below 80%: opportunity charging);
+- Idle robots park in a free charger, never in a walkway; under 35% (or 2 s idle below 80%) they go charge;
   they rejoin the pool at 80%.
 - Busy robots may claim one next task; their bid starts where the current task ends, after its ETA.
 - A transport too long for any one robot is split into 2–4 relay legs, each within the risk gate.
 - Robots steer around each other (decentralised, from broadcast position + velocity) and dock at
-  the nearest free charging bay of a base, so they never stack on one point.
+  the nearest free charger in reach, one robot per charger.
 
 All numbers live in `core/config.py` and are exposed as ROS parameters.

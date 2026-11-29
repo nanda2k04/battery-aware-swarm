@@ -29,7 +29,7 @@ class RobotNode(Node):
         self.declare_parameter('robot_id', 1)
         self.declare_parameter('start_x', 100.0)
         self.declare_parameter('start_y', 300.0)
-        cfg, bases = load_config(self)
+        cfg = load_config(self)
 
         self.robot_id = int(self.get_parameter('robot_id').value)
         # Reproducible per-robot "real" drain, unknown to the allocator.
@@ -38,7 +38,7 @@ class RobotNode(Node):
             self.robot_id,
             float(self.get_parameter('start_x').value),
             float(self.get_parameter('start_y').value),
-            cfg, bases, drain_factor=drain)
+            cfg, drain_factor=drain)
 
         self.state_pub = self.create_publisher(RobotState, '/robot_states', 10)
         self.done_pub = self.create_publisher(TaskCompleted, '/task_completed', 10)

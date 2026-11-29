@@ -6,4 +6,3 @@ services:
     environment:
       ROBOTS: "${ROBOTS:-18}"
       SIM_SPEED: "${SIM_SPEED:-3}"
-      LAYOUT: "${LAYOUT:-warehouse}"

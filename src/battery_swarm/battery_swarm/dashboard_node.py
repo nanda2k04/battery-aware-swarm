@@ -22,7 +22,7 @@ from std_msgs.msg import Float64
 from std_srvs.srv import SetBool
 
 from battery_swarm.core.config import SwarmConfig, clamp_speed
-from battery_swarm.core.layout import OpenFloor, Warehouse
+from battery_swarm.core.layout import Warehouse
 from battery_swarm.core.tasks import KINDS
 from swarm_interfaces.msg import BatteryOverride, SwarmEvent, SwarmState
 from swarm_interfaces.srv import AddTask
@@ -43,7 +43,9 @@ class DashboardNode(Node):
         self.declare_parameter('port', 8080)
         self.declare_parameter('sim_speed', 3.0)
         self.state = None
-        self._plan_key, self._plan, self._lay = None, {}, None
+        self.floor = Warehouse()
+        plan = self.floor.describe()
+        self.plan = dict(stations=plan.pop('stations'), layout=plan)     # static floor plan
         self.events = deque(maxlen=60)
         self.history = deque(maxlen=120)       # one sample per wall-clock second
         self._last_sample = 0.0
@@ -82,13 +84,12 @@ class DashboardNode(Node):
                            work_time=round(t.work_time, 1), handoffs=t.handoffs,
                            relocated=t.relocated, root=t.root, leg=t.leg, legs=t.legs)
                       for t in m.tasks],
-            **self._layout(m),
             'stats': dict(fleet=m.fleet_size, active=m.active_tasks, completed=m.completed_count,
                           handoffs=m.handoff_count, relays=m.relay_count,
                           avg_battery=round(m.avg_battery, 1),
                           auto_gen=m.auto_gen, speed=round(m.sim_speed, 1)),
         }
-        self._routes(m, snap)
+        self._routes(snap)
         now = time.monotonic()
         with self.lock:
             self.state = snap
@@ -98,27 +99,10 @@ class DashboardNode(Node):
                                          battery=round(m.avg_battery, 1),
                                          handoffs=m.handoff_count, open=m.active_tasks))
 
-    def _layout(self, m: SwarmState) -> dict:
-        """Static floor plan (zones, racks, charging stations and their bays), rebuilt only
-        when the allocator reports a different layout."""
-        key = (m.layout, tuple((b.x, b.y) for b in m.bases))
-        if self._plan_key != key:
-            lay = Warehouse() if m.layout == 'warehouse' else OpenFloor([(b.x, b.y) for b in m.bases])
-            d = lay.describe()
-            stations = [dict(id=s['id'], label=s['label'], shape=s['shape'], x=round(s['x'], 1),
-                             y=round(s['y'], 1), rect=s.get('rect'),
-                             bays=[dict(id=i, x=round(p[0], 1), y=round(p[1], 1))
-                                   for i, p in enumerate(s['bays'], 1)])
-                        for s in d['stations']]
-            self._plan = dict(bases=stations, layout=dict(name=d['name'], zones=d['zones'], racks=d['racks'],
-                                                          blocks=d.get('blocks', []), aisles=d.get('aisles', [])))
-            self._plan_key, self._lay = key, lay
-        return self._plan
-
-    def _routes(self, m: SwarmState, snap: dict) -> None:
-        """Add the travel routes the map draws (warehouse: along the aisles): each robot to its
+    def _routes(self, snap: dict) -> None:
+        """Add the travel routes the map draws (along the aisles): each robot to its
         current target, each transport pickup -> drop-off, each task's end -> nearest charger."""
-        lay = self._lay
+        lay = self.floor
         r2 = lambda pts: [[round(x, 1), round(y, 1)] for x, y in pts]
         tasks = {t['id']: t for t in snap['tasks']}
         for t in snap['tasks']:
@@ -150,7 +134,7 @@ class DashboardNode(Node):
 
     def snapshot(self):
         with self.lock:
-            return {**(self.state or {'robots': [], 'tasks': [], 'bases': [], 'layout': None, 'stats': {}}),
+            return {**(self.state or {'robots': [], 'tasks': [], 'stats': {}}), **self.plan,
                     'events': list(self.events), 'history': list(self.history),
                     'kinds': self.kinds, 'limits': self.limits, 'build': self.build}
 

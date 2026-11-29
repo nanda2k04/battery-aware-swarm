@@ -1,5 +1,6 @@
 import math
 import random
+import time
 
 import rclpy
 from rclpy.node import Node
@@ -7,7 +8,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Float64
 
 from swarm_interfaces.msg import (
-    Base, RobotState, SwarmEvent, SwarmState, Task, TaskAssignment,
+    RobotState, SwarmEvent, SwarmState, Task, TaskAssignment,
     TaskCompleted, TaskReleased)
 from swarm_interfaces.srv import AddTask
 from std_srvs.srv import SetBool
@@ -20,6 +21,7 @@ from .ros_params import load_config
 
 TICK = 0.2
 STATE_PERIOD = 0.1   # /swarm_state at 10 Hz so the dashboard can animate smoothly
+ROBOT_TIMEOUT = 5.0  # wall seconds without a broadcast: that robot is gone, re-auction its work
 
 
 class AllocatorNode(Node):
@@ -27,8 +29,8 @@ class AllocatorNode(Node):
         super().__init__('allocator_node')
         self.declare_parameter('auto_gen', True)
         self.declare_parameter('auto_gen_rate', 0.65)  # tasks per simulated second (warehouse: ~85 % of fleet capacity)
-        cfg, bases = load_config(self)
-        self.alloc = Allocator(cfg, bases)
+        self.alloc = Allocator(load_config(self))
+        self.last_seen = {}    # robot -> wall time of its last broadcast
         self.auto_gen = bool(self.get_parameter('auto_gen').value)
         self.auto_rate = float(self.get_parameter('auto_gen_rate').value)
         self.time_scale = 1.0
@@ -49,7 +51,7 @@ class AllocatorNode(Node):
 
         self.create_timer(TICK, self._tick)
         self.create_timer(STATE_PERIOD, self._publish_state)
-        self.get_logger().info(f'allocator online, {self.alloc.energy.layout.name} layout, auto_gen={self.auto_gen}')
+        self.get_logger().info(f'allocator online, auto_gen={self.auto_gen}')
 
     # -- events -----------------------------------------------------------
 
@@ -62,6 +64,7 @@ class AllocatorNode(Node):
 
     def _on_robot(self, m: RobotState):
         self.true_drain[m.id] = m.true_drain
+        self.last_seen[m.id] = time.monotonic()
         self.alloc.update_robot(RobotView(
             m.id, m.x, m.y, m.battery, m.state, m.workload, m.current_task_id,
             m.carrying, m.eta, m.progress, m.task_kind, m.queued_task_id))
@@ -73,7 +76,9 @@ class AllocatorNode(Node):
     def _on_released(self, m: TaskReleased):
         at = (m.x, m.y) if m.set_down else None
         t = self.alloc.on_released(m.robot_id, m.task_id, m.battery, at)
-        label = kind_of(t.kind).label if t else 'Task'
+        if t is None:
+            return                       # no longer its task: already re-auctioned
+        label = kind_of(t.kind).label
         where = f', load set down at ({m.x:.0f}, {m.y:.0f})' if at else ''
         self._event('handoff', m.robot_id, m.task_id,
                     f'R{m.robot_id} gave back {label} T{m.task_id} '
@@ -111,7 +116,15 @@ class AllocatorNode(Node):
             p *= self.rng.random()
         return k
 
+    def _drop_silent_robots(self):
+        now = time.monotonic()
+        for rid in [rid for rid, t in self.last_seen.items() if now - t > ROBOT_TIMEOUT]:
+            del self.last_seen[rid]
+            self.alloc.drop_robot(rid)
+            self._event('handoff', rid, -1, f'R{rid} stopped responding: its tasks are auctioned again')
+
     def _tick(self):
+        self._drop_silent_robots()
         if self.auto_gen:
             # Poisson arrivals: the right rate at any sim speed (one-per-tick capped it at ~8x)
             for _ in range(self._arrivals(self.auto_rate * TICK * self.time_scale)):
@@ -150,8 +163,6 @@ class AllocatorNode(Node):
                           handoffs=t.handoffs, relocated=t.relocated, root=t.root,
                           leg=t.leg, legs=t.legs)
                      for t in tasks]
-        msg.bases = [Base(id=i, x=b[0], y=b[1]) for i, b in enumerate(self.alloc.energy.bases)]
-        msg.layout = self.alloc.energy.layout.name
         msg.fleet_size = len(robots)
         msg.active_tasks = len(tasks)
         msg.completed_count = self.alloc.jobs_completed   # a relayed transport counts once

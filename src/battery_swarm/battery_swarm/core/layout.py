@@ -1,22 +1,12 @@
-"""Floor layouts: where things are, how robots get from A to B, where tasks appear.
-Pure logic, no ROS.
+"""The warehouse floor: where things are, how robots get from A to B, where tasks
+appear. Pure logic, no ROS.
 
-Two layouts, picked with `SwarmConfig.warehouse_layout`:
-
-* `Warehouse` (default, 1): a structured, U-shaped warehouse. Docks along the south
-  wall (receiving -> packing -> shipping), two rack blocks with one-way aisles
-  (reserve storage at the back, forward-pick storage near the docks), three
-  cross-aisles, and 24 single chargers placed next to the work (rack ends by the
-  docks and mid-floor, plus a row on the back wall). Robots drive along the aisles,
-  so every distance is a route length, not a straight line. Sources for the design:
-  docs/REFERENCES.md, "Warehouse layout".
-* `OpenFloor` (0): the original open floor: three round charging pads with 20 bays
-  each, straight-line travel, tasks anywhere outside the pads. All results in
-  docs/results were measured on this layout.
-
-Both expose the same interface, used by the energy model, robots, allocator and
-dashboard: dist, route, relay_point, nearest_bay, bay_candidates, start_bay,
-penetration, snap, random_task, describe, plus `bays`, `bases`, `exclusive_bays`.
+A structured, U-shaped warehouse. Docks along the south wall (receiving -> packing ->
+shipping), two rack blocks with one-way aisles (reserve storage at the back,
+forward-pick storage near the docks), three cross-aisles, and 24 single chargers placed
+next to the work (rack ends by the docks and mid-floor, plus a row on the back wall).
+Robots drive along the aisles, so every distance is a route length, not a straight
+line. Sources for the design: docs/REFERENCES.md, "Warehouse layout".
 
 Map units, y pointing down (0 = back wall, 600 = dock wall).
 """
@@ -28,118 +18,13 @@ from .tasks import MIN_TRANSPORT, PICK, RESTOCK, SCAN, draw_kind, task_args
 
 Point = Tuple[float, float]
 
-MAP_W, MAP_H = 1000.0, 600.0   # floor size in map units (both layouts)
+MAP_W, MAP_H = 1000.0, 600.0   # floor size in map units
 ROBOT_RADIUS = 13.0            # footprint the geometry is built for (= SwarmConfig.robot_radius)
-
-# open floor
-GOLDEN_ANGLE = 2.399963229728653
-BAYS_PER_BASE = 20      # chargers around each base (any robot may use any free one)
-BAY_SPACING = 24.0
-EDGE = 30.0             # generated task points stay this far from the map edge
-PAD_CLEAR = 130.0       # ...and outside the charging pads (bays reach ~100 from a base)
 
 
 def distance(ax: float, ay: float, bx: float, by: float) -> float:
     return math.hypot(ax - bx, ay - by)
 
-
-def bay_point(base: Point, robot_id: int) -> Point:
-    """Open floor: each robot has its own parking/charging bay around a base (a
-    sunflower spiral), so robots never need to occupy the same spot to charge."""
-    n = max(1, robot_id)
-    r = BAY_SPACING * math.sqrt(n - 0.5)
-    a = n * GOLDEN_ANGLE
-    return base[0] + r * math.cos(a), base[1] + r * math.sin(a)
-
-
-def _open_point(rng: random.Random, width: float, height: float,
-                bases: Sequence[Point]) -> Point:
-    """Open floor: a point inside the map margin and outside every charging pad,
-    so work never happens among parked, charging robots."""
-    while True:
-        x, y = rng.uniform(EDGE, width - EDGE), rng.uniform(EDGE, height - EDGE)
-        if all(math.hypot(x - bx, y - by) >= PAD_CLEAR for bx, by in bases):
-            return x, y
-
-
-class OpenFloor:
-    """The original layout: open floor, straight lines, round charging pads."""
-    name = 'open'
-    exclusive_bays = False   # a robot may charge beside a taken bay (as the published results assume)
-
-    def __init__(self, bases: Sequence[Point], width: float = MAP_W, height: float = MAP_H):
-        self.bases = [tuple(b) for b in bases]
-        self.width, self.height = width, height
-        self.bays = [bay_point(b, i) for b in self.bases for i in range(1, BAYS_PER_BASE + 1)]
-
-    def dist(self, a: Point, b: Point) -> float:
-        return distance(a[0], a[1], b[0], b[1])
-
-    def route(self, a: Point, b: Point) -> List[Point]:
-        return [b]
-
-    def point_along(self, a: Point, b: Point, f: float) -> Point:
-        return a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f
-
-    def relay_point(self, a: Point, b: Point, f: float) -> Point:
-        """Where a relay leg hands over, a fraction f along a -> b, pushed out of any
-        charging pad (stepping across the route if it falls right on a base centre)."""
-        px, py = self.point_along(a, b, f)
-        for bx, by in self.bases:
-            d = distance(px, py, bx, by)
-            if d < PAD_CLEAR:
-                if d < 1e-6:
-                    L = distance(*a, *b) or 1.0
-                    ux, uy = -(b[1] - a[1]) / L, (b[0] - a[0]) / L
-                else:
-                    ux, uy = (px - bx) / d, (py - by) / d
-                px, py = bx + ux * PAD_CLEAR, by + uy * PAD_CLEAR
-        return px, py
-
-    def nearest_bay(self, x: float, y: float, robot_id: Optional[int] = None) -> Tuple[Point, float]:
-        """Nearest base; with a robot_id, that robot's own bay at it."""
-        base = min(self.bases, key=lambda b: distance(x, y, b[0], b[1]))
-        point = bay_point(base, robot_id) if robot_id is not None else base
-        return point, distance(x, y, point[0], point[1])
-
-    def nearest_start(self, x: float, y: float) -> float:
-        """Shortest trip from a charger to (x, y): straight lines, so the way back."""
-        return self.nearest_bay(x, y)[1]
-
-    def bay_candidates(self, x: float, y: float) -> List[Point]:
-        base = min(self.bases, key=lambda b: distance(x, y, b[0], b[1]))
-        return [bay_point(base, i) for i in range(1, BAYS_PER_BASE + 1)]
-
-    def start_bay(self, i: int) -> Point:
-        return bay_point(self.bases[i % len(self.bases)], i + 1)
-
-    def penetration(self, x: float, y: float, radius: float) -> float:
-        return 0.0                               # nothing solid on the open floor
-
-    def snap(self, x: float, y: float) -> Point:
-        return x, y
-
-    def random_task(self, rng: random.Random) -> dict:
-        """A task of a random kind anywhere outside the pads (keyword args for add_task)."""
-        kind = draw_kind(rng)
-        x, y = _open_point(rng, self.width, self.height, self.bases)
-        drop = None
-        if kind.two_point:
-            while True:
-                dx, dy = _open_point(rng, self.width, self.height, self.bases)
-                if math.hypot(dx - x, dy - y) >= MIN_TRANSPORT:
-                    drop = (dx, dy)
-                    break
-        return task_args(rng, kind, x, y, drop)
-
-    def describe(self) -> dict:
-        return dict(name=self.name, zones=[], racks=[],
-                    stations=[dict(id=i, label=f'Base {i + 1}', shape='pad', x=b[0], y=b[1],
-                                   bays=[bay_point(b, n) for n in range(1, BAYS_PER_BASE + 1)])
-                              for i, b in enumerate(self.bases)])
-
-
-# --- the structured warehouse ---------------------------------------------------------------
 
 WALL = 20.0                                   # keep-out strip along the walls
 BLOCK_A = (120.0, 240.0)                      # reserve storage (rack rows), y range
@@ -181,8 +66,6 @@ class Warehouse:
     alternate south/north. So a route is a polyline through the aisle ends ("doorways"),
     and its length is the travel distance. Routes are found by trying each aisle in both
     overall directions (no graph search), which is cheap enough to cost every bid."""
-    name = 'warehouse'
-    exclusive_bays = True    # one robot per charger; idle robots park in them, never in a walkway
 
     def __init__(self):
         # Chargers sit where the work is (measured: robots spent ~17 % of their time driving to a
@@ -195,15 +78,14 @@ class Warehouse:
         x0 = 500.0 - BAY_PITCH * BACK_BAYS / 2
         back = [(x0 + BAY_PITCH / 2 + BAY_PITCH * i, BAY_Y) for i in range(BACK_BAYS)]
         self.stations = [
-            dict(id=0, label='Middle chargers', shape='spots', x=500.0, y=BLOCK_A[1] + END_GAP,
+            dict(id=0, label='Middle chargers', x=500.0, y=BLOCK_A[1] + END_GAP,
                  bays=[(x, BLOCK_A[1] + END_GAP) for x in cols]),
-            dict(id=1, label='Front chargers', shape='spots', x=500.0, y=BLOCK_B[1] + END_GAP,
+            dict(id=1, label='Front chargers', x=500.0, y=BLOCK_B[1] + END_GAP,
                  bays=[(x, BLOCK_B[1] + END_GAP) for x in cols]),
-            dict(id=2, label='Back chargers', shape='row', x=500.0, y=BAY_Y,
+            dict(id=2, label='Back chargers', x=500.0, y=BAY_Y,
                  rect=(x0, BAY_Y - 24, x0 + BAY_PITCH * BACK_BAYS, BAY_Y + 24), bays=back),
         ]
         self.bays = [b for s in self.stations for b in s['bays']]
-        self.bases = [(s['x'], s['y']) for s in self.stations]
         self._bay_cache: Dict[tuple, Tuple[Point, float]] = {}
         self._start_cache: Dict[tuple, float] = {}
         self._dist_cache: Dict[tuple, float] = {}
@@ -384,9 +266,8 @@ class Warehouse:
 
     # -- charging --------------------------------------------------------
 
-    def nearest_bay(self, x: float, y: float, robot_id: Optional[int] = None) -> Tuple[Point, float]:
-        """The charging bay with the shortest route from (x, y), and that route length.
-        (`robot_id` only matters on the open floor, where robots have their own bays.)"""
+    def nearest_bay(self, x: float, y: float) -> Tuple[Point, float]:
+        """The charging bay with the shortest route from (x, y), and that route length."""
         key = self._key((x, y))
         hit = self._bay_cache.get(key)
         if hit is None:
@@ -409,9 +290,6 @@ class Warehouse:
                 self._start_cache.clear()
             self._start_cache[key] = d
         return d
-
-    def bay_candidates(self, x: float, y: float) -> List[Point]:
-        return self.bays
 
     def start_bay(self, i: int) -> Point:
         # spread the fleet over the charger rows: robot 1 middle, 2 front, 3 back, 4 middle, ...
@@ -461,14 +339,8 @@ class Warehouse:
 
     def describe(self) -> dict:
         racks = [(x, y0, x + RACK_W, y1) for y0, y1 in (BLOCK_A, BLOCK_B) for x in RACK_X]
-        return dict(name=self.name,
-                    zones=[dict(id=i, label=l, kind=k, rect=r) for i, l, k, r in ZONES],
-                    racks=racks, stations=self.stations, blocks=[BLOCK_A, BLOCK_B],
+        return dict(zones=[dict(id=i, label=n, kind=k, rect=r) for i, n, k, r in ZONES],
+                    racks=racks,
+                    stations=[{**s, 'bays': [dict(x=x, y=y) for x, y in s['bays']]} for s in self.stations],
+                    blocks=[BLOCK_A, BLOCK_B],
                     aisles=[dict(x=x, dir=d) for x, d in zip(AISLE_X, AISLE_DIR)])
-
-
-def make_layout(cfg, bases: Sequence[Point]):
-    """The layout a SwarmConfig asks for (`warehouse_layout` 1 = Warehouse, 0 = OpenFloor)."""
-    if cfg.warehouse_layout > 0:
-        return Warehouse()
-    return OpenFloor(bases, cfg.map_width, cfg.map_height)

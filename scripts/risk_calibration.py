@@ -12,12 +12,11 @@ import random
 import sys
 
 from battery_swarm.core.allocator import Allocator
-from battery_swarm.core.config import SwarmConfig, DEFAULT_BASES as BASES
-from battery_swarm.core.layout import OpenFloor, bay_point
+from battery_swarm.core.config import SwarmConfig
+from battery_swarm.core.layout import Warehouse
 from battery_swarm.core.robot_model import RobotModel, TaskSpec, DEAD
 
-OPEN = dict(warehouse_layout=0.0, idle_charge_after=10.0)   # the floor + settings docs/results were measured on
-FLOOR = OpenFloor(BASES)                                    # its task generator
+FLOOR = Warehouse()
 PROFILES = {'default': dict(),
             'demanding': dict(energy_per_unit=0.06, charge_rate=2.0, drain_variance=0.5)}
 EPSILONS = (0.2, 0.1, 0.05, 0.01, 0.001)
@@ -25,10 +24,10 @@ EPSILONS = (0.2, 0.1, 0.05, 0.01, 0.001)
 
 def run(cfg, seed, seconds=400, n=18, dt=0.1, rate=1.2):
     rng = random.Random(seed)
-    robots = {i: RobotModel(i, *bay_point(BASES[(i - 1) % 3], i), cfg, BASES,
+    robots = {i: RobotModel(i, *FLOOR.start_bay(i - 1), cfg,
                             drain_factor=1 + rng.uniform(0, cfg.drain_variance),
                             rng=random.Random(seed * 1000 + i)) for i in range(1, n + 1)}
-    alloc = Allocator(cfg, BASES)
+    alloc = Allocator(cfg)
     accepted = refused = bad = 0
     for step in range(int(seconds / dt)):
         if step % 5 == 0 and rng.random() < rate * 0.5:
@@ -62,7 +61,7 @@ def main(seeds):
         for eps in EPSILONS:
             tot = [0, 0, 0, 0]
             for s in seeds:
-                for i, v in enumerate(run(SwarmConfig(**{**OPEN, **pk}, risk_epsilon=eps), s)):
+                for i, v in enumerate(run(SwarmConfig(**pk, risk_epsilon=eps), s)):
                     tot[i] += v
             acc, ref, bad, dead = tot
             print(f'{pname:10} {eps:8.3f} {acc:9d} {100 * bad / max(acc, 1):9.2f}% '

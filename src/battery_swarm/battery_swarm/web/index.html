@@ -120,7 +120,7 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tr.sel{backgroun
  <section class="card">
   <div class="card-h"><h2>Warehouse map</h2>
    <div class="toggles"><div class="seg" id="zoom" role="group" aria-label="Map zoom"><button id="z-out" aria-label="Zoom out" title="Zoom out">&minus;</button><button id="z-lvl" title="Show the whole map">100%</button><button id="z-in" aria-label="Zoom in" title="Zoom in">+</button></div><button id="t-labels" class="on" aria-pressed="true">Labels</button><button id="t-routes" class="on" aria-pressed="true">Routes</button></div></div>
-  <div class="mapwrap"><canvas id="map" aria-label="Map of robots, tasks and charging bases"></canvas><div id="z-hint"></div></div>
+  <div class="mapwrap"><canvas id="map" aria-label="Map of robots, tasks and chargers"></canvas><div id="z-hint"></div></div>
   <div class="legend" id="legend"></div>
   <form class="form" id="addf" autocomplete="off">
    <div><label for="f-kind">Task kind</label><select id="f-kind" name="kind"></select></div>
@@ -163,7 +163,7 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tr.sel{backgroun
 'use strict';
 const $ = id => document.getElementById(id);
 const C = {bg:'#0e1117', line:'#2a3140', fg:'#e8ebf1', mute:'#9aa3b5', faint:'#6b7486', blue:'#4da3ff', teal:'#2dd4bf',
-           amber:'#ffb302', red:'#ff5a5a', idle:'#8b94a7', neutral:'#d6dbe4', pad:'#4da3ff'};
+           amber:'#ffb302', red:'#ff5a5a', idle:'#8b94a7', neutral:'#d6dbe4'};
 let LIM = {low:35, reserve:20, floor:5, resume:80};
 const W = 1000, H = 600, POLL = 100, DELAY = 0.25;   // poll 10 Hz; draw 250 ms behind the newest snapshot
 const ACTIVE = new Set(['EXECUTING','WORKING','CARRYING']);
@@ -177,7 +177,7 @@ const battCls = b => b < LIM.reserve ? 'crit' : b < LIM.low ? 'warn' : '';
 const post = (p, b) => fetch(p, {method:'POST', body:JSON.stringify(b)}).then(r => r.json()).catch(() => ({ok:false}));
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
-let S = {robots:[], tasks:[], bases:[], stats:{}, events:[], history:[], kinds:[]};
+let S = {robots:[], tasks:[], stations:[], stats:{}, events:[], history:[], kinds:[]};
 let sel = null, selTask = null, sortMode = 'att', showLabels = true, showRoutes = true;
 let lastOk = 0, placing = null, place = {}, hoverTask = null;
 /* Snapshot interpolation: keep timestamped snapshots and draw robots DELAY seconds in the past,
@@ -242,9 +242,9 @@ function pos(r){
   return [pa[0] + (pb[0] - pa[0]) * k, pa[1] + (pb[1] - pa[1]) * k]; }
 function bayOf(x, y){   // robots dock at any free charger, so show the one nearest to (x, y)
   let bay = null, d2 = Infinity;
-  S.bases.forEach(b => (b.bays || []).forEach(p => { const d = Math.hypot(p.x - x, p.y - y); if (d < d2){ d2 = d; bay = p; } }));
+  S.stations.forEach(b => (b.bays || []).forEach(p => { const d = Math.hypot(p.x - x, p.y - y); if (d < d2){ d2 = d; bay = p; } }));
   return bay ? [bay.x, bay.y] : null; }
-/* Routes come from the server (warehouse: along the aisles; open floor: straight). */
+/* Routes come from the server, along the aisles. */
 function poly(x0, y0, pts, col, w, dash, head){
   if (!pts || !pts.length) return;
   g.strokeStyle = col; g.lineWidth = px(w); g.setLineDash(dash ? dash.map(px) : []);
@@ -253,47 +253,37 @@ function poly(x0, y0, pts, col, w, dash, head){
     g.beginPath(); g.moveTo(b[0], b[1]); g.lineTo(b[0] - h * Math.cos(ang - 0.45), b[1] - h * Math.sin(ang - 0.45));
     g.moveTo(b[0], b[1]); g.lineTo(b[0] - h * Math.cos(ang + 0.45), b[1] - h * Math.sin(ang + 0.45)); g.stroke(); } }
 const tpath = t => t.path && t.path.length ? t.path : [[t.dx, t.dy]];          // transport pickup -> drop-off
-/* Static floor plan: zones, racks with one-way arrows, charging stations (or the round pads). */
+/* Static floor plan: zones, racks with one-way arrows, charging stations. */
 function plan(){
   const L = S.layout;
-  if (L && L.name === 'warehouse'){
-    L.zones.forEach(z => { const [x0, y0, x1, y1] = z.rect, dock = z.kind === 'dock';
-      g.fillStyle = dock ? 'rgba(232,179,57,0.06)' : 'rgba(214,219,228,0.025)'; g.fillRect(x0, y0, x1 - x0, y1 - y0);
-      g.strokeStyle = dock ? 'rgba(232,179,57,0.32)' : 'rgba(214,219,228,0.10)'; g.lineWidth = px(1);
-      g.setLineDash(dock ? [px(4), px(4)] : []); g.strokeRect(x0, y0, x1 - x0, y1 - y0); g.setLineDash([]); });
-    L.racks.forEach(([x0, y0, x1, y1]) => { g.fillStyle = '#252c3a'; g.fillRect(x0, y0, x1 - x0, y1 - y0);
-      g.strokeStyle = '#3a4459'; g.lineWidth = px(1); g.strokeRect(x0, y0, x1 - x0, y1 - y0);
-      g.beginPath(); for (let y = y0 + 20; y < y1 - 1; y += 20){ g.moveTo(x0, y); g.lineTo(x1, y); } g.stroke(); });   // shelf bays
-    g.strokeStyle = 'rgba(214,219,228,0.28)'; g.lineWidth = px(1.4);
-    L.aisles.forEach(a => L.blocks.forEach(([y0, y1]) => { const ym = (y0 + y1) / 2;      // one-way chevrons
-      [-14, 0, 14].forEach(o => { const yc = ym + o * a.dir; g.beginPath(); g.moveTo(a.x - 5, yc - 4 * a.dir); g.lineTo(a.x, yc + 2 * a.dir); g.lineTo(a.x + 5, yc - 4 * a.dir); g.stroke(); }); }));
-  }
-  S.bases.forEach(b => {
-    if (b.shape === 'row' && b.rect){ const [x0, y0, x1, y1] = b.rect;
+  if (!L) return;
+  L.zones.forEach(z => { const [x0, y0, x1, y1] = z.rect, dock = z.kind === 'dock';
+    g.fillStyle = dock ? 'rgba(232,179,57,0.06)' : 'rgba(214,219,228,0.025)'; g.fillRect(x0, y0, x1 - x0, y1 - y0);
+    g.strokeStyle = dock ? 'rgba(232,179,57,0.32)' : 'rgba(214,219,228,0.10)'; g.lineWidth = px(1);
+    g.setLineDash(dock ? [px(4), px(4)] : []); g.strokeRect(x0, y0, x1 - x0, y1 - y0); g.setLineDash([]); });
+  L.racks.forEach(([x0, y0, x1, y1]) => { g.fillStyle = '#252c3a'; g.fillRect(x0, y0, x1 - x0, y1 - y0);
+    g.strokeStyle = '#3a4459'; g.lineWidth = px(1); g.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    g.beginPath(); for (let y = y0 + 20; y < y1 - 1; y += 20){ g.moveTo(x0, y); g.lineTo(x1, y); } g.stroke(); });   // shelf bays
+  g.strokeStyle = 'rgba(214,219,228,0.28)'; g.lineWidth = px(1.4);
+  L.aisles.forEach(a => L.blocks.forEach(([y0, y1]) => { const ym = (y0 + y1) / 2;      // one-way chevrons
+    [-14, 0, 14].forEach(o => { const yc = ym + o * a.dir; g.beginPath(); g.moveTo(a.x - 5, yc - 4 * a.dir); g.lineTo(a.x, yc + 2 * a.dir); g.lineTo(a.x + 5, yc - 4 * a.dir); g.stroke(); }); }));
+  S.stations.forEach(b => {
+    if (b.rect){ const [x0, y0, x1, y1] = b.rect;
       g.fillStyle = 'rgba(77,163,255,0.07)'; g.fillRect(x0, y0, x1 - x0, y1 - y0);
       g.strokeStyle = 'rgba(77,163,255,0.4)'; g.lineWidth = px(1); g.setLineDash([px(4), px(4)]); g.strokeRect(x0, y0, x1 - x0, y1 - y0); g.setLineDash([]);
       (b.bays || []).forEach(p => { g.strokeStyle = 'rgba(214,219,228,0.20)'; g.lineWidth = px(1); g.strokeRect(p.x - 14, p.y - 14, 28, 28);
         g.fillStyle = 'rgba(77,163,255,0.55)'; g.fillRect(p.x - 5, p.y - 19, 10, 3); });      // the charger contact
       return; }
-    if (b.shape === 'spots'){                    // single chargers at the rack ends
-      (b.bays || []).forEach(p => { 
-        g.fillStyle = 'rgba(77,163,255,0.08)'; g.fillRect(p.x - 14, p.y - 14, 28, 28);
-        g.strokeStyle = 'rgba(77,163,255,0.45)'; g.lineWidth = px(1); g.strokeRect(p.x - 14, p.y - 14, 28, 28);
-        g.fillStyle = 'rgba(77,163,255,0.7)'; g.fillRect(p.x - 5, p.y - 16, 10, 3); });   // contact on the rack end
-      return; }
-    if (L && L.name === 'warehouse') return;   // round pads exist only on the open floor
-    const rad = Math.max(40, ...(b.bays || []).map(p => Math.hypot(p.x - b.x, p.y - b.y) + 18));
-    g.fillStyle = 'rgba(77,163,255,0.06)'; g.beginPath(); g.arc(b.x, b.y, rad, 0, 7); g.fill();
-    g.strokeStyle = 'rgba(77,163,255,0.35)'; g.lineWidth = px(1); g.setLineDash([px(4), px(4)]); g.stroke(); g.setLineDash([]);
-    (b.bays || []).forEach(p => { g.fillStyle = 'rgba(214,219,228,0.22)'; g.beginPath(); g.arc(p.x, p.y, px(2), 0, 7); g.fill(); }); });
+    (b.bays || []).forEach(p => {                // single chargers at the rack ends
+      g.fillStyle = 'rgba(77,163,255,0.08)'; g.fillRect(p.x - 14, p.y - 14, 28, 28);
+      g.strokeStyle = 'rgba(77,163,255,0.45)'; g.lineWidth = px(1); g.strokeRect(p.x - 14, p.y - 14, 28, 28);
+      g.fillStyle = 'rgba(77,163,255,0.7)'; g.fillRect(p.x - 5, p.y - 16, 10, 3); }); });   // contact on the rack end
   // names under everything that moves
-  if (L && L.name === 'warehouse') L.zones.forEach(z => { const [x0, y0, , y1] = z.rect;
+  L.zones.forEach(z => { const [x0, y0, , y1] = z.rect;
     if (z.kind === 'dock') label(z.label, x0 + 8, y0 + 11, 11, '#e8c37a');
     else label(z.label.toUpperCase(), x0 + 2, y0 - 9, 10, '#8f9ab0', 'left', 700); });
-  S.bases.forEach(b => { if (b.shape === 'row' && b.rect) label(b.label, b.rect[0] + 4, b.rect[3] + 9, 11, '#9fc9ff');
-    else if (b.shape === 'spots'){ const p = b.bays[0]; label(b.label, p.x - 20, p.y, 10, '#9fc9ff', 'right'); }
-    else if (!L || L.name !== 'warehouse'){ const rad = Math.max(40, ...(b.bays || []).map(p => Math.hypot(p.x - b.x, p.y - b.y) + 18));
-      label(b.label || 'Base ' + (b.id + 1), b.x, b.y - rad - 9, 11, '#9fc9ff', 'center'); } }); }
+  S.stations.forEach(b => { if (b.rect) label(b.label, b.rect[0] + 4, b.rect[3] + 9, 11, '#9fc9ff');
+    else { const p = b.bays[0]; label(b.label, p.x - 20, p.y, 10, '#9fc9ff', 'right'); } }); }
 
 function draw(){
   g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, cv.width, cv.height);
@@ -363,14 +353,14 @@ function svgShape(kind, filled){ const f = filled ? '#7d8799' : C.bg, s = filled
   const p = {pick:'<circle cx="8" cy="8" r="5"/>', transport:'<path d="M8 2 L14 8 L8 14 L2 8Z"/>', scan:'<path d="M8 2 L14 13 L2 13Z"/>',
     restock:'<path d="M6 2h4v4h4v4h-4v4H6v-4H2V6h4z"/>'}[kind];
   return `<svg viewBox="0 0 16 16"><g fill="${f}" stroke="${s}" stroke-width="1.5">${p}</g></svg>`; }
-let legendFor = null, BUILD = null;
+let legendFor = false, BUILD = null;
 function legend(){ $('legend').innerHTML = `
  <div><b>Robot state</b><span>${svgDot('#1d2330', C.idle, '')} Idle</span><span>${svgDot(C.blue, C.blue, '▶')} Driving / working</span><span>${svgDot(C.blue, C.blue, '■')} Carrying load</span><span>${svgDot(C.teal, C.teal, '⚡')} Returning / charging</span><span>${svgDot('#5a1f23', C.red, '✕', C.red)} Dead</span></div>
  <div><b>Battery (ring)</b><span>${svgArc(C.neutral, .8)} ≥ ${LIM.low}% ok</span><span>${svgArc(C.amber, .3)} &lt; ${LIM.low}% goes to charge</span><span>${svgArc(C.red, .12)} &lt; ${LIM.reserve}% critical</span></div>
  <div><b>Task kind</b><span>${svgShape('pick')} Pick</span><span>${svgShape('transport')} Transport → □ drop-off</span><span>${svgShape('scan')} Inventory scan</span><span>${svgShape('restock')} Restock</span></div>
  <div><b>Task status &amp; routes</b><span>${svgShape('pick')} Waiting (outline)</span><span>${svgShape('pick', true)} Assigned / next (filled)</span><span><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.5" fill="none" stroke="rgba(214,219,228,.6)" stroke-dasharray="2 2" stroke-width="1.3"/></svg> Relay leg, waiting</span><span><svg viewBox="0 0 16 16"><path d="M1 8h14" stroke="${C.fg}" stroke-dasharray="3 2" stroke-width="1.6"/></svg> To target</span><span><svg viewBox="0 0 16 16"><path d="M1 8h14" stroke="${C.teal}" stroke-dasharray="1 3" stroke-width="2"/></svg> Back to a charger</span></div>` +
- (S.layout && S.layout.name === 'warehouse' ? `
- <div><b>Floor</b><span><svg viewBox="0 0 16 16"><rect x="5" y="1" width="6" height="14" fill="#252c3a" stroke="#3a4459"/></svg> Rack (solid)</span><span><svg viewBox="0 0 16 16"><path d="M4 4l4 4 4-4M4 9l4 4 4-4" fill="none" stroke="rgba(214,219,228,.6)" stroke-width="1.4"/></svg> One-way aisle</span><span><svg viewBox="0 0 16 16"><rect x="2" y="4" width="12" height="11" fill="none" stroke="rgba(214,219,228,.4)"/><rect x="5" y="1" width="6" height="2" fill="rgba(77,163,255,.7)"/></svg> Charging bay</span><span><svg viewBox="0 0 16 16"><rect x="1.5" y="3.5" width="13" height="9" fill="rgba(232,179,57,.12)" stroke="rgba(232,179,57,.6)" stroke-dasharray="2 2"/></svg> Dock zone</span></div>` : ''); legendFor = S.layout && S.layout.name; }
+ (S.layout ? `
+ <div><b>Floor</b><span><svg viewBox="0 0 16 16"><rect x="5" y="1" width="6" height="14" fill="#252c3a" stroke="#3a4459"/></svg> Rack (solid)</span><span><svg viewBox="0 0 16 16"><path d="M4 4l4 4 4-4M4 9l4 4 4-4" fill="none" stroke="rgba(214,219,228,.6)" stroke-width="1.4"/></svg> One-way aisle</span><span><svg viewBox="0 0 16 16"><rect x="2" y="4" width="12" height="11" fill="none" stroke="rgba(214,219,228,.4)"/><rect x="5" y="1" width="6" height="2" fill="rgba(77,163,255,.7)"/></svg> Charging bay</span><span><svg viewBox="0 0 16 16"><rect x="1.5" y="3.5" width="13" height="9" fill="rgba(232,179,57,.12)" stroke="rgba(232,179,57,.6)" stroke-dasharray="2 2"/></svg> Dock zone</span></div>` : ''); legendFor = !!S.layout; }
 
 /* ---------- map interaction ---------- */
 function mapPos(ev){ const r = cv.getBoundingClientRect(), k = W / r.width / zoom; return [vx + (ev.clientX - r.left) * k, vy + (ev.clientY - r.top) * k]; }
@@ -508,10 +498,10 @@ function render(){
   detail();
 }
 
-/* Where a point is, in words: the warehouse zone or aisle, or the nearest open-floor base. */
-function whereIs(x, y, nb, near){ const L = S.layout, inR = (r, m = 0) => x >= r[0] - m && x <= r[2] + m && y >= r[1] - m && y <= r[3] + m;
-  if (!L || L.name !== 'warehouse') return `${nb ? (nb.label || 'Base ' + (nb.id + 1)) : '–'}, ${near.toFixed(0)} units away`;
-  const st = S.bases.find(b => b.rect ? inR(b.rect, 6) : (b.bays || []).some(p => Math.hypot(p.x - x, p.y - y) < 18)); if (st) return st.label;
+/* Where a point is, in words: the warehouse zone or aisle, or a cross-aisle. */
+function whereIs(x, y){ const L = S.layout, inR = (r, m = 0) => x >= r[0] - m && x <= r[2] + m && y >= r[1] - m && y <= r[3] + m;
+  if (!L) return '–';
+  const st = S.stations.find(b => b.rect ? inR(b.rect, 6) : (b.bays || []).some(p => Math.hypot(p.x - x, p.y - y) < 18)); if (st) return st.label;
   const z = L.zones.find(z => inR(z.rect)); if (z) return z.kind === 'storage' ? `${z.label}, aisle ${1 + Math.max(0, Math.min(8, Math.round((x - 60) / 110)))}` : z.label;
   return 'Cross-aisle'; }
 
@@ -523,12 +513,11 @@ function detail(){ const r = S.robots.find(x => x.id === sel); $('fb').disabled 
   $('d-hint').textContent = r ? 'Esc to clear' : 'click a robot on the map or a row below';
   const v = {};
   if (r){
-    let near = Infinity, nb = null; S.bases.forEach(b => { const d = Math.hypot(b.x - r.x, b.y - r.y); if (d < near){ near = d; nb = b; } });
     const t = S.tasks.find(x => x.id === r.task), q = S.tasks.find(x => x.id === r.next);
     v.Robot = `<b>R${r.id}</b>`;
     v.State = `<span class="st">${stDot(r.state)} ${STATE_LABEL[r.state] || r.state}</span>`;
     v.Battery = `<b class="w ${battCls(r.battery)}" style="width:6ch">${r.battery.toFixed(1)}%</b> ${bullet(r.battery)} <span class="sub">ticks ${LIM.low}% / ${LIM.resume}%</span>`;
-    v.Position = `(<span class="w" style="width:4ch">${r.x.toFixed(0)}</span>, <span class="w" style="width:3ch">${r.y.toFixed(0)}</span>) · ${whereIs(r.x, r.y, nb, near)}`;
+    v.Position = `(<span class="w" style="width:4ch">${r.x.toFixed(0)}</span>, <span class="w" style="width:3ch">${r.y.toFixed(0)}</span>) · ${whereIs(r.x, r.y)}`;
     if (t){
       v.Task = `<span class="k-glyph">${KG[t.kind]}</span> ${KLABEL[t.kind]} T${t.id} · priority ${t.priority}`;
       v.Route = `(${t.x.toFixed(0)}, ${t.y.toFixed(0)})${t.dx != null ? ` → (${t.dx.toFixed(0)}, ${t.dy.toFixed(0)})` : ''}${r.carrying ? ' · <b>carrying load</b>' : ''}`;
@@ -567,10 +556,10 @@ async function tick(){
     if (d.kinds && d.kinds.length && !$('f-kind').options.length){ d.kinds.forEach(k => { KLABEL[k.name] = k.label;
       $('f-kind').add(new Option(`${KG[k.name] || ''} ${k.label} (${k.work_time}s)`, k.name)); }); }
     // The server was rebuilt with a different page: reload, or this old copy keeps drawing
-    // new data with old code (that is how stale "base pad" circles appeared).
+    // new data with old code.
     if (d.build){ if (BUILD == null) BUILD = d.build; else if (d.build !== BUILD){ location.reload(); return; } }
     const first = !S.kinds.length; S = d; lastOk = Date.now(); if (first){ legend(); hint(); }
-    if ((S.layout && S.layout.name) !== legendFor) legend();
+    if (!!S.layout !== legendFor) legend();
     logEvents(d.events || []); render(); } catch (e) { /* shown by the connection pill */ } finally { inFlight = false; } }
 function conn(){ const age = (Date.now() - lastOk) / 1000, p = $('conn');
   const down = !lastOk || age > 5, stale = !down && age > 1.5;

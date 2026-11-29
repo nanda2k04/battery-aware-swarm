@@ -33,7 +33,6 @@ RobotEvent = Tuple[str, int, str, Optional[Tuple[float, float]]]
 
 STALL_WINDOW = 12      # recent moves examined for dithering
 STALL_HOLD = 4.0       # simulated seconds to wait before trying again
-BAY_SLACK = 150.0      # a free bay may be at most this much further (by route) than the nearest one
 BAY_TAKEN = 12.0       # a bay is taken if another robot's centre is this close to it
 BAY_AVOID = 8.0        # seconds to avoid a bay we got stuck trying to reach
 RETARGET_EVERY = 1.0   # seconds between re-picking a free bay while returning
@@ -83,13 +82,12 @@ class RobotView:
 
 class RobotModel:
     def __init__(self, robot_id: int, x: float, y: float, cfg: SwarmConfig,
-                 bases: Sequence[Point], drain_factor: float = 1.0,
-                 rng: Optional[random.Random] = None):
+                 drain_factor: float = 1.0, rng: Optional[random.Random] = None):
         self.id = robot_id
         self.x = x
         self.y = y
         self.cfg = cfg
-        self.energy = EnergyModel(cfg, bases)
+        self.energy = EnergyModel(cfg)
         self.drain_factor = drain_factor  # real drain / nominal estimate
         # Per-mission variation (payload, floor, temperature) that nobody knows in
         # advance: drawn when a task is accepted, it lasts until the next assignment.
@@ -106,7 +104,7 @@ class RobotModel:
         self.vx = 0.0   # map units per simulated second, broadcast so neighbours can extrapolate
         self.vy = 0.0
         self._bay_target: Optional[Point] = None
-        own, d_own = self.energy.nearest_charger(x, y, robot_id)
+        own, d_own = self.energy.layout.nearest_bay(x, y)
         self.bay: Optional[Point] = own if d_own <= self.arrive_tol else None  # bay we are parked in
         self._retarget = 0.0                        # seconds until we re-pick a free bay
         self._blocked: Dict[Point, float] = {}      # bay -> seconds we avoid it (couldn't get in)
@@ -188,16 +186,14 @@ class RobotModel:
                 and self.queued is None and self.task is not None:
             end = self.task.drop or (self.task.x, self.task.y)
             need = (self._remaining(with_return=False)
-                    + self.energy.mission_energy(end[0], end[1], task.x, task.y, task.work_cost,
-                                                 self.id, task.drop)) * self._expected_drain
+                    + self.energy.mission_energy(end[0], end[1], task.x, task.y, task.work_cost, task.drop)) * self._expected_drain
             if self.battery - need < self.cfg.safety_floor:
                 return [('released', task.id, 'insufficient_battery', None)]
             self.queued = task
             return []
         if self.state != IDLE:
             return [('released', task.id, 'busy', None)]
-        need = (self.energy.mission_energy(self.x, self.y, task.x, task.y, task.work_cost,
-                                           self.id, task.drop)) * self._expected_drain
+        need = (self.energy.mission_energy(self.x, self.y, task.x, task.y, task.work_cost, task.drop)) * self._expected_drain
         if self.battery - need < self.cfg.safety_floor:
             return [('released', task.id, 'insufficient_battery', None)]
         self.task = task
@@ -216,7 +212,7 @@ class RobotModel:
         positions of every other robot; they are avoided while moving."""
         events: List[RobotEvent] = []
         self.vx = self.vy = 0.0
-        parking = self.state == IDLE and self.energy.layout.exclusive_bays and not self._at_charger()
+        parking = self.state == IDLE and not self._at_charger()
         if self.state not in (EXECUTING, CARRYING, RETURNING) and not parking:
             self._last_heading = None
             self._trail.clear()
@@ -266,7 +262,7 @@ class RobotModel:
                 if (self._idle_time >= self.cfg.idle_charge_after
                         and self.battery < self.cfg.resume_charge):
                     self._start_return()
-                elif self.energy.layout.exclusive_bays:
+                else:
                     # Never stand in a walkway: park in a free bay. Still IDLE, so the
                     # allocator can hand out work on the way.
                     self._seek_bay(dt, neighbors)
@@ -282,8 +278,6 @@ class RobotModel:
 
     def _start_return(self) -> None:
         self._idle_time = 0.0
-        if not self.energy.layout.exclusive_bays:    # (a parking robot keeps the bay it is heading for)
-            self._bay_target, _ = self.energy.nearest_charger(self.x, self.y, self.id)
         self._retarget = 0.0                    # pick a free bay on the next step
         self.state = RETURNING
 
@@ -300,13 +294,13 @@ class RobotModel:
         if self._retarget <= 0 or self._bay_target is None:
             self._bay_target = self._free_bay(neighbors)
             self._retarget = RETARGET_EVERY
-        tgt, solo = self._bay_target, self.energy.layout.exclusive_bays
-        if solo and self._taken(tgt, neighbors) and distance(self.x, self.y, *tgt) <= WAIT_RADIUS:
+        tgt = self._bay_target
+        if self._taken(tgt, neighbors) and distance(self.x, self.y, *tgt) <= WAIT_RADIUS:
             # Nothing free in reach: hold short of the taken bay (no motion, no energy),
             # keep looking, and its robot gives way once it is charged (_yield_bay).
             self._retarget = min(self._retarget, WAIT_RETARGET)
             return False
-        if not self._goto(tgt[0], tgt[1], dt, neighbors, exact=solo):
+        if not self._goto(tgt[0], tgt[1], dt, neighbors, exact=True):
             return False
         self.bay = tgt
         return True
@@ -314,13 +308,13 @@ class RobotModel:
     def _yield_bay(self, dt: float, neighbors: Sequence[Point]) -> None:
         """Parked, charged and idle: free the bay for a robot standing still beside it
         that is not in a bay itself (it is waiting), and park somewhere else."""
-        layout, seen, self._seen = self.energy.layout, self._seen, list(neighbors)
-        if not layout.exclusive_bays or self.battery < self.cfg.resume_charge:
+        seen, self._seen = self._seen, list(neighbors)
+        if self.battery < self.cfg.resume_charge:
             return
         waiting = any(
             distance(*n, *self.bay) <= WAIT_RADIUS + 2.0
             and any(distance(*n, *p) < 0.5 for p in seen)
-            and all(distance(*n, *b) > BAY_TAKEN for b in layout.bays)
+            and all(distance(*n, *b) > BAY_TAKEN for b in self.energy.layout.bays)
             for n in neighbors)
         self._crowded = self._crowded + dt if waiting else 0.0
         if self._crowded >= YIELD_AFTER:
@@ -333,25 +327,15 @@ class RobotModel:
         return any(distance(ox, oy, *bay) < BAY_TAKEN for ox, oy in neighbors)
 
     def _free_bay(self, neighbors: Sequence[Point]) -> Point:
-        """Where to charge or park: the closest free bay by route, like a real fleet's
-        chargers (open floor: at the nearest base). A bay is taken if a robot sits on it;
-        bays we recently failed to get into are skipped. We keep our current bay while it
-        stays free: re-picking every second sent low robots chasing bays across the floor.
-
-        Warehouse: any free bay the battery can reach. Only if there is none do we head for
-        the nearest taken one and wait. Open floor: a free bay may be at most BAY_SLACK (and
-        half the spare battery) further than the nearest; else charge beside that one."""
-        bays = self.energy.layout.bay_candidates(self.x, self.y)
+        """Where to charge or park: the closest free bay (by route) the battery can reach.
+        A bay is taken if a robot sits on it; bays we recently failed to get into are
+        skipped. We keep our current bay while it stays free: re-picking every second sent
+        low robots chasing bays across the floor. If no free bay is in reach we head for the
+        nearest taken one and wait."""
+        bays = self.energy.layout.bays
         d = {p: self.energy.dist(self.x, self.y, *p) for p in bays}
-        near = min(d.values())
         per_unit = self.cfg.energy_per_unit * self._expected_drain * self.mission_drain
-        if per_unit <= 0:
-            limit = float('inf')
-        elif self.energy.layout.exclusive_bays:
-            limit = (self.battery - REACH_MARGIN) / per_unit
-        else:
-            spare = (self.battery - self.cfg.safety_floor) / per_unit - near
-            limit = near + min(BAY_SLACK, max(0.0, spare / 2.0))
+        limit = (self.battery - REACH_MARGIN) / per_unit if per_unit > 0 else float('inf')
 
         def ok(p):
             return p not in self._blocked and d[p] <= limit and not self._taken(p, neighbors)
@@ -398,8 +382,7 @@ class RobotModel:
 
     def _goto(self, tx: float, ty: float, dt: float, neighbors: Sequence[Point],
               exact: bool = False) -> bool:
-        """Drive to (tx, ty) along the layout's route: straight on the open floor, via
-        the aisle ends in the warehouse. The route is recomputed from where we are every
+        """Drive to (tx, ty) along the aisles. The route is recomputed from where we are every
         step, so being pushed aside by another robot never leaves us on a stale path."""
         if self._arrived(tx, ty, neighbors, exact):
             return True
@@ -526,16 +509,16 @@ class RobotModel:
         end = t.drop or (t.x, t.y)
         stage_e = self._stage_energy()
         if self.state == EXECUTING:
-            remaining = e.mission_energy(self.x, self.y, t.x, t.y, t.work_cost, self.id, t.drop)
+            remaining = e.mission_energy(self.x, self.y, t.x, t.y, t.work_cost, t.drop)
         elif self.state == CARRYING:
             remaining = (e.travel(e.dist(self.x, self.y, *end)) * self.cfg.loaded_drain
-                         + stage_e + e.return_energy(*end, self.id))
+                         + stage_e + e.return_energy(*end))
         else:
             stage = self._stage_time()
             left = stage_e * self.work_left / stage if stage > 0 else 0.0
             if self.phase == 'load':
                 remaining = (left + stage_e + e.carry_energy(t.x, t.y, t.drop)
-                             + e.return_energy(*end, self.id))
+                             + e.return_energy(*end))
             else:
-                remaining = left + e.return_energy(*end, self.id)
-        return remaining if with_return else remaining - e.return_energy(*end, self.id)
+                remaining = left + e.return_energy(*end)
+        return remaining if with_return else remaining - e.return_energy(*end)

@@ -7,8 +7,8 @@ For the full deep-dive read `docs/STUDY_GUIDE.md` (the source of truth for expla
 
 A simulated swarm of **18 robots** (configurable 15–20) on a 1000×600 map, built as real
 **ROS 2 Humble** nodes. Tasks have an energy cost. Before a robot gets a task the system
-checks it can pay for *travel to task + the task's work + trip to the nearest charging
-base* while keeping a reserve. If a robot would run out, it **gives the task back, goes to
+checks it can pay for *travel to task + the task's work + trip to the nearest
+charger* while keeping a reserve. If a robot would run out, it **gives the task back, goes to
 charge, and the task is re-auctioned** to a robot that can finish it. A small dashboard runs
 at `http://localhost:8080`.
 
@@ -22,12 +22,10 @@ look for it. The owner's fork is `git@github.com:harishankarn04/ros-swarm-missio
 src/swarm_interfaces/           ROS msgs/srv (C++/CMake package that generates Python)
 src/battery_swarm/battery_swarm/
     core/                       PURE PYTHON, no rclpy imports — the decision logic
-        config.py               SwarmConfig dataclass (all tunables) + DEFAULT_BASES
+        config.py               SwarmConfig dataclass (all tunables)
         tasks.py                task KINDS (pick/transport/scan/restock), draw_kind(), task_args()
-        layout.py               floor layouts behind one interface (dist, route, relay_point,
-                                nearest_bay/start, snap, penetration, random_task, describe):
-                                Warehouse (default: docks, one-way rack aisles, chargers next to
-                                the work, tasks by zone) and OpenFloor (original, 3 round pads)
+        layout.py               Warehouse: the floor (docks, one-way rack aisles, chargers), routes,
+                                distances, task spawning by zone, snap, penetration, describe
         energy.py               EnergyModel: travel, mission_energy (+ loaded carry leg), risk gate
         robot_model.py          RobotModel state machine, assign() (+ queue one), step(dt), abort
         allocator.py            Allocator: plan() auction, finish-time bids, relays, drain learning
@@ -37,7 +35,7 @@ src/battery_swarm/battery_swarm/
     dashboard_node.py           stdlib HTTP server + ROS client; JSON API
     web/index.html              single-file dashboard (vanilla JS, canvas)
 src/battery_swarm/launch/swarm.launch.py
-src/battery_swarm/test/test_core.py   68 tests (no ROS needed; the first 49 pin the open floor)
+src/battery_swarm/test/test_core.py   67 tests (no ROS needed)
 scripts/smoke_test.py, smoke.sh       end-to-end handoff test (needs the Docker image)
 scripts/compare_policies.py            ablation, 2 loads x 2 drain profiles, 95% CIs (headless, ~15 min)
 scripts/risk_calibration.py           does the risk gate keep its promise? (headless, ~5 min)
@@ -57,7 +55,6 @@ Dockerfile, docker-compose.yml, docker/entrypoint.sh
 # Run everything (swarm + dashboard). Needs Docker running. Dashboard: http://localhost:8080
 docker compose up --build
 ROBOTS=20 SIM_SPEED=5 docker compose up      # fleet size / sim speed
-LAYOUT=open docker compose up                # original open floor instead of the warehouse
 
 # Unit + headless-swarm tests — NO ROS needed, runs in ~2 s on any machine
 python3 -m venv .venv && .venv/bin/pip install pytest
@@ -79,12 +76,11 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
 
 ## How it works (compressed)
 
-- **Floor (`core/layout.py`, `warehouse_layout` 1 = default).** U-shaped warehouse on 1000×600:
+- **Floor (`core/layout.py`).** U-shaped warehouse on 1000×600:
   back cross-aisle with 8 charger bays on the back wall (y 30), reserve rack block (y 120–240),
   middle cross-aisle (100 tall) with 8 chargers at the rack ends (y 254), forward-pick block
   (y 340–440), front cross-aisle with 8 chargers at the rack ends (y 454), docks receiving /
-  packing / shipping (y 525–595). 24 bays, **one robot per bay** (`exclusive_bays`; open floor
-  allows charging beside a taken bay). Robots take the nearest free bay their battery can reach and
+  packing / shipping (y 525–595). 24 bays, **one robot per bay**. Robots take the nearest free bay their battery can reach and
   keep it while it stays free (`_free_bay`); only if none is in reach do they wait 45 short of a
   taken one (`WAIT_RADIUS`), whose robot gives way once charged (`_yield_bay`). **Idle robots never
   stand in a walkway:** they drive to a free bay (`_seek_bay`) and stay assignable on the way.
@@ -95,17 +91,15 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
   Racks are solid in the local planner (`penetration`). Robots recompute the route every step
   (`RobotModel._goto`) and drop waypoints they are past. Tasks by zone (`Warehouse.random_task`);
   hand-placed points `snap` out of racks. Dashboard gets the plan + per-robot routes from
-  `dashboard_node` (`/api/state` keys `layout`, `bases`, robot `path`/`next_path`, task `path`/`home`).
-  `warehouse_layout=0` = OpenFloor (3 round pads, straight lines): all `docs/results` and the
-  first 49 tests use it.
+  `dashboard_node` (`/api/state` keys `layout`, `stations`, robot `path`/`next_path`, task `path`/`home`).
+  (An earlier open-floor version with 3 round pads was removed; last in commit `4cfa0c3`.)
 
 - **Robots are type-agnostic** (any robot can do any task, like identical warehouse drive units);
   **tasks have kinds** (`core/tasks.py`): Pick 3 s / 1.5–3 %, Transport pickup→drop-off
   (2 s load + 2 s unload, 2–4 %, travel while loaded ×`loaded_drain` 1.35 from the MiR250
-  datasheet), Inventory scan 8 s / 2–4 %, Restock 15 s / 6–10 %; mix 40/35/15/10. Generated
-  points stay ≥130 from base centres (open floor). Live rate 0.65 tasks/sim-s (`auto_gen_rate`,
+  datasheet), Inventory scan 8 s / 2–4 %, Restock 15 s / 6–10 %; mix 40/35/15/10. Live rate 0.65 tasks/sim-s (`auto_gen_rate`,
   ≈85 % of the warehouse fleet's capacity; was 0.5 before the chargers moved next to the work).
-- `mission_energy = travel(robot→pickup) + work + loaded travel(pickup→drop) + travel(end→base)`;
+- `mission_energy = travel(robot→pickup) + work + loaded travel(pickup→drop) + travel(end→charger)`;
   `travel(d) = d × 0.03 %`.
 - **Allocator** (every 0.2 s). Eligibility is **chance-constrained**
   (default): `battery − (mission + travel(dock_allowance 100)) × (μ + z(ε)·σ) ≥ 5 %`, i.e.
@@ -133,12 +127,13 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
   WORKING(unload)`; a robot that aborts while holding a load **sets it down where it is** and the
   task restarts from there (progress kept); `RETURNING → CHARGING → IDLE` (rejoins at 80 %);
   `DEAD` if stranded (never while `CHARGING`). Idle robots under 35 % go charge; an idle robot
-  away from base for `idle_charge_after` (2 s; was 10) below 80 % also goes to top up (opportunity
-  charging; the open-floor tests and scripts pin 10 s, the value their results were measured with).
+  away from base for `idle_charge_after` (2 s) below 80 % also goes to top up.
 - **Lost assignments (`Allocator._reconcile`):** a robot given a task counts as having it until its
   broadcasts confirm it (an outdated "idle" broadcast used to get it several tasks); a task its
   broadcasts don't list 60 times running (`LOST_AFTER`, ~3 s) is auctioned again. A transport that
   even a full idle robot can't take is split into relay legs (`_try_relay`).
+  A robot silent for 5 s is dropped and its work re-auctioned (`drop_robot`, `ROBOT_TIMEOUT` in
+  `allocator_node`); a give-back from a robot that no longer owns the task is ignored.
 - **Retry guard:** a task remembers the battery at which a robot gave it back; that robot
   is skipped until it gains 10 %. Without this, refusals loop forever (this was a real bug,
   12,000+ handoffs in a stress run; regression test exists).
@@ -148,17 +143,16 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
 
 ## Conventions and gotchas
 
-- **Layout-specific behaviour lives behind the layout interface** (`core/layout.py`): no
-  `if layout.name == ...` elsewhere. Shared numbers are named constants or `SwarmConfig` fields;
-  sim-speed limits are `config.clamp_speed`. Check refactors with a deterministic fingerprint of
-  the headless swarm on both floors (identical before/after; done for the cleanup pass).
+- **Floor geometry lives in `core/layout.py`.** Shared numbers are named constants or `SwarmConfig`
+  fields; sim-speed limits are `config.clamp_speed`.
+- **Testing:** one good targeted test; re-run only what failed. Simulations under 3 minutes.
 - **Keep `core/` free of ROS imports.** Logic changes go in `core/` with a test in
   `test/test_core.py`; nodes stay thin. This is the project's main design rule.
 - Units: battery is percent, distances are map units, time is *simulated* seconds
   (`/sim_speed` scales the robots' `dt`; the allocator scales auto task generation).
 - All tunables are fields of `SwarmConfig` and automatically become ROS parameters on
   `robot_node` and `allocator_node`; both nodes must receive the **same** values
-  (the launch file passes `base_xy`; other params use the shared defaults).
+  (the launch file uses the shared defaults).
 - Changing a `.msg`/`.srv` requires `docker compose build` (rosidl regenerates).
 - Default settings produce very few handoffs (the risk rule rarely approves a mission a robot
   then refuses). To see/test them: set `risk_epsilon=0` (legacy gate) and raise
@@ -170,16 +164,12 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
 - **Collision avoidance** lives in `RobotModel._move` (core, testable): candidate-heading
   local planner using neighbours' broadcast pos+velocity (dead-reckoned in `robot_node`),
   hard clearance of `clearance_margin × 2 × robot_radius`, stall detection (hold 4 s),
-  20 **docking bays** per base (`energy.bay_point`, sunflower spiral). A returning robot docks at
-  the **nearest free bay** (`_free_bay`, re-picked every 1 s and when stuck) — inner spiral bays get
-  walled in by robots charging around them (bays 34 apart, passing needs 52); docking at a fixed
-  own bay made robots circle the pad until dead (fixed; regression test). Energy is charged for
-  distance actually moved. `detour_factor` (1.25) pads the robot-side energy check.
+  Energy is charged for distance actually moved. `detour_factor` (1.25) pads the robot-side energy check.
   Verify on live ROS with `scripts/separation_check.py` (with exact docking expect closest ≈ 17–20,
   near-contacts only between robots docking into neighbouring bays).
 - **Exact arrival:** robots go onto the task point / bay (`dock_tol` 2); only settle
   beside it (`arrive_tol` 27) if another robot is parked there. Dashboard draws the floor plan
-  (stations + bays, racks, aisles). Policy comparison: `scripts/compare_policies.py` (open floor, same seeds).
+  (stations + bays, racks, aisles). Policy comparison: `scripts/compare_policies.py` (same seeds).
 - **Papers:** synopsis + Advaith & Tiwari ICC 2024 (B-HTA); mapping and honest differences
   (central allocator not peer bidding, no Nav2) are in STUDY_GUIDE §14b. The full,
   verified reference list is `docs/REFERENCES.md` — keep it to these 7 papers unless asked.
@@ -190,7 +180,7 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
 ## Dashboard / HTTP API (served by `dashboard_node`)
 
 ```
-GET  /               page          GET  /api/state   snapshot (ts, robots, tasks, bases+bays,
+GET  /               page          GET  /api/state   snapshot (ts, robots, tasks, stations, layout,
                                    stats, last 60 events, 120 s history, task kinds, limits)
 POST /api/task       {"x","y","priority","kind"?,"dx"?,"dy"?,"work_cost"?}  (transport needs dx,dy)
 POST /api/battery    {"robot_id","battery"}      POST /api/autogen {"enabled"}
@@ -218,7 +208,7 @@ add-task form with "place on map". For UI work without rebuilding the image, ser
 files in this order: `core/config.py` → `core/energy.py` → `core/robot_model.py` →
 `core/allocator.py` → `test/test_core.py` → nodes → launch. Quote real numbers from the code.
 Worked example used everywhere: robot (100,300), task (400,100), work 5 % →
-10.82 + 5.00 + 6.71 = **22.52 %**; a 90 % robot is eligible, a 35 % robot is not.
+13.88 + 5.00 + 2.12 = **21.00 %** (route 462.7); a 90 % robot is eligible, a 35 % robot is not.
 
 **Make or edit a presentation:** the deck is `docs/presentation/Battery_Swarm_Presentation.pptx` (22 slides:
 title, problem, papers, paper→ours table, added/simplified, architecture, task kinds, life of a
@@ -241,8 +231,10 @@ Do not claim results the repo doesn't back (see "Verified" below).
 
 Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run the scripts to refresh).
 
-- 68 tests pass (idle parking / charger choice / lost assignments; code-review regressions; one robot per charger; opportunity charging; warehouse routing/one-way/snap/zones/swarm; energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
-  queueing, relays, drain learning, free-bay docking, collision avoidance, headless 18-robot swarm).
+- 67 tests pass (late give-backs / silent robots; idle parking / charger choice / lost assignments; code-review regressions; one robot per charger; opportunity charging; warehouse routing/one-way/snap/zones/swarm; energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
+  queueing, relays, drain learning, collision avoidance, headless 18-robot swarm).
+- The next two blocks (risk gate, ablation) and the paper/deck numbers were measured on the earlier open-floor version of the project (removed; code at commit `4cfa0c3`).
+  The scripts now run on the warehouse; results not regenerated there.
 - **Risk gate keeps its promise** (`risk_calibration.py`, 5 seeds x 400 s): share of accepted
   missions ending in a low-battery give-back or death stays near or below ε for ε ≤ 0.05
   (default: 0.50 % at ε 0.01, 0.25 % at 0.001; demanding: 0.26 % at 0.01, 0 % at 0.001) and is
@@ -262,8 +254,7 @@ Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run
   - Normal load (0.5 tasks/s), default drain: all battery-aware policies keep up (~190 jobs);
     differences are within noise.
   - Battery-unaware loses 10/18 robots (default, saturated) and 18/18 (demanding).
-- Free-bay docking fix: robot deaths in 10 demanding runs 10 → 2 (inner spiral bays were walled in).
-- Smoke test PASS after every change (latest, warehouse: R17 gave back T24, R12 completed it; 18 robots seen).
+- Smoke test PASS after every change (latest, warehouse: R3 gave back T15, R8 completed it; 18 robots seen).
 - **Warehouse layout** (headless, 18 robots, 400 s): normal load 0.5 tasks/s keeps up (175–185 jobs,
   0 deaths, backlog 11–26 at the end); saturated 1.2 tasks/s ~297 jobs vs ~369 on the open floor,
   more relays (15–29) and give-backs (12–15). Robots never overlap a rack (0 of ~57k samples), stopped
@@ -294,6 +285,7 @@ Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run
   finished and 18/18 robots parked within 39 s; 0 deaths, 0 shared bays. These are short checks: the
   "0 deaths" figures above are from runs of ≤10 min. 50-min headless runs *before* this fix lost 3
   robots in 12 runs (all while returning); not repeated since. No rerouting around a blocked aisle.
+- Live, killing one robot's process: its task was with another robot within 6 s.
 - **CPU (8-core M1, 18 robots):** ~440 % on mains power, ~700 % with Low Power Mode, where robots waited
   for a core 53 % of the time and updates slipped to 16 Hz; same at 1×/3×/5× because ~6,500 robot-to-robot
   messages/s dominate, not driving logic. Judge motion on mains power.
@@ -301,7 +293,7 @@ Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run
   a tab left open across a rebuild once drew the new rack-end chargers as giant open-floor pad circles.
 - Live ROS 2 separation after free-bay docking: closest 20.4 units at 3× (contact 26), 3 of ~91k
   pair-samples below 26 in 60 s. (Earlier: 19.9 at 3×, 17.5 at 10×; 24.5 before exact docking.)
-  Say "avoids collisions", not "guarantees no contact".
+  (Measured before the warehouse floor.) Say "avoids collisions", not "guarantees no contact".
 - Live system keeps pace with generation (0.65 tasks/sim-s ≈ 120 jobs/min wall at 3×), backlog bounded.
   Earlier capacity measurement (identical 2 s tasks): ≈ 2.8 tasks/s at 3×, ≈ 5/s at 10×.
 - Dashboard motion: `/swarm_state` 10 Hz, snapshots uniform 0.1 s / 12 units at 3×.

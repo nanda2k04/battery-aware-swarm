@@ -3,7 +3,7 @@
 A robot only bids on a task if its battery covers: travel to the task +
 the task's own work cost (+ the loaded carry for a transport) + travel from
 where the task ends to the nearest charger. Every travel is a route length in
-the floor layout (`layout.py`).
+the warehouse (`layout.py`).
 Default (chance-constrained) rule: the chance of ending that mission below
 `cfg.safety_floor` must be at most `cfg.risk_epsilon`, given the allocator's
 uncertainty about the robot's real drain -- so the margin grows with the
@@ -12,7 +12,7 @@ Otherwise the task goes to whichever robot can afford it (or waits).
 """
 from dataclasses import dataclass, field
 import math
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .config import SwarmConfig
 from .energy import EnergyModel
@@ -89,9 +89,9 @@ class Assignment:
 
 
 class Allocator:
-    def __init__(self, cfg: SwarmConfig, bases: Sequence[Point]):
+    def __init__(self, cfg: SwarmConfig):
         self.cfg = cfg
-        self.energy = EnergyModel(cfg, bases)
+        self.energy = EnergyModel(cfg)
         self.robots: Dict[int, RobotView] = {}
         self.tasks: Dict[int, TaskRecord] = {}
         self._next_id = 0
@@ -115,7 +115,7 @@ class Allocator:
             drop = None
         elif drop is None:
             raise ValueError('a transport task needs a drop-off point')
-        snap = self.energy.layout.snap              # warehouse: never inside a rack
+        snap = self.energy.layout.snap              # never inside a rack
         x, y = snap(x, y)
         if drop is not None:
             drop = snap(*drop)
@@ -173,6 +173,19 @@ class Allocator:
             else:
                 self.jobs_completed += 1
 
+    def drop_robot(self, robot_id: int) -> None:
+        """A robot stopped responding: forget it and auction its tasks again (a load it
+        was carrying starts from where it was last seen)."""
+        r = self.robots.pop(robot_id, None)
+        self._given.pop(robot_id, None)
+        self._mission_start.pop(robot_id, None)
+        for t in self.tasks.values():
+            if t.assigned_to == robot_id and t.status in (ASSIGNED, QUEUED):
+                if r is not None and r.carrying and t.id == r.current_task_id:
+                    t.x, t.y = self.energy.layout.snap(r.x, r.y)
+                    t.relocated += 1
+                t.status, t.assigned_to = PENDING, -1
+
     # -- online drain learning ---------------------------------------------
 
     def belief(self, robot_id: int) -> DrainBelief:
@@ -210,8 +223,8 @@ class Allocator:
 
     def _relay_points(self, task: TaskRecord) -> Optional[List[Point]]:
         """Split a transport that no single robot may take into 2-4 equal shares of its
-        route, each of which passes the eligibility gate for a fully charged robot (the
-        layout keeps hand-over points out of charging pads). None if 4 legs are not enough."""
+        route, each of which passes the eligibility gate for a fully charged robot.
+        None if 4 legs are not enough."""
         if self.cfg.relay_split <= 0 or task.drop is None:
             return None
         a, b = (task.x, task.y), task.drop
@@ -258,16 +271,18 @@ class Allocator:
                     at: Optional[Point] = None) -> Optional[TaskRecord]:
         """A robot gave a task back. It returns to the pool as Pending, and that
         robot is not offered it again until it has charged up meaningfully.
-        `at`: where the robot set a load down; the task now starts from there."""
+        `at`: where the robot set a load down; the task now starts from there.
+        Ignored (None) if the task is no longer this robot's: it was re-auctioned."""
         t = self.tasks.get(task_id)
+        if t is None or t.assigned_to != robot_id or t.status == COMPLETED:
+            return None
         r = self.robots.get(robot_id)
-        if t is not None and at is not None and t.status != COMPLETED:
+        if at is not None:
             t.x, t.y = at
             t.relocated += 1
-        if t is not None:
-            if battery is None and r is not None:
-                battery = r.battery
-            t.refused[robot_id] = battery if battery is not None else 0.0
+        if battery is None and r is not None:
+            battery = r.battery
+        t.refused[robot_id] = battery if battery is not None else 0.0
         if r and r.queued_task_id == task_id:
             r.queued_task_id = -1                # only the queued slot frees up
         elif r and r.current_task_id == task_id:
@@ -276,12 +291,11 @@ class Allocator:
             # before its next broadcast
             r.state = RETURNING
             r.current_task_id = -1
-        if t and t.status != COMPLETED:
-            t.status = PENDING
-            t.assigned_to = -1
-            t.deferred = False
-            t.handoffs += 1
-            self.handoff_count += 1
+        t.status = PENDING
+        t.assigned_to = -1
+        t.deferred = False
+        t.handoffs += 1
+        self.handoff_count += 1
         return t
 
     # -- the auction ----------------------------------------------------
@@ -302,9 +316,9 @@ class Allocator:
                 return None
             sx, sy = cur.drop or (cur.x, cur.y)
             lead = r.eta * self.cfg.speed        # time until free, as distance at full speed
-            ahead = max(0.0, (cur.est_energy - self.energy.return_energy(sx, sy, r.id))
+            ahead = max(0.0, (cur.est_energy - self.energy.return_energy(sx, sy))
                         * (1.0 - r.progress))
-        need = self.energy.mission_energy(sx, sy, task.x, task.y, task.work_cost, r.id, task.drop)
+        need = self.energy.mission_energy(sx, sy, task.x, task.y, task.work_cost, task.drop)
         mu, sd = self.drain_estimate(r.id)
         if not self.energy.affordable(r.battery, ahead + need, mu, sd):
             return None                          # too risky / expensive for this robot's battery

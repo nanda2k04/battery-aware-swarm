@@ -13,7 +13,7 @@ with its own duration and **energy cost**. Before a robot is given a task, the s
 whether the robot's battery can pay for *travelling to the task, doing it, and getting
 back to a charger* — and still keep a safety reserve. If not, that robot is skipped and
 a robot with enough charge gets the task. If a robot discovers mid-task that it won't
-make it, it **gives the task back, drives to a charging base, and the task is
+make it, it **gives the task back, drives to a charger, and the task is
 re-auctioned** to another robot (a load it was carrying is set down and carried on from there).
 Admission is **risk-bounded**: a robot may take a task only if the chance it ends the mission
 below a 5 % floor is at most 1 %, using a drain estimate the system **learns per robot**. Busy
@@ -95,7 +95,7 @@ milliseconds, and the ROS layer only does plumbing.
    spending battery the whole time.
 6. **Mid-task re-check.** Every tick the robot re-evaluates the cost of the *remaining*
    mission. If its battery would drop below the 5 % safety floor, it aborts:
-   publishes `TaskReleased` (reason `low_battery`) and goes to the nearest base.
+   publishes `TaskReleased` (reason `low_battery`) and goes to a free charger.
 7. **Completion.** Reaching the task and finishing work → `TaskCompleted`; the allocator
    marks it `Completed`.
 8. **Handoff.** A released task returns to `Pending`, the refusing robot is excluded
@@ -118,7 +118,7 @@ All energy numbers are **battery percent**; distances are **map units** (map is 
 | `low_battery_return` | 35      | Idle robot under this goes to charge                                      |
 | `resume_charge`      | 80      | Charging robot rejoins the pool at this level                             |
 | `speed`              | 40      | Map units per simulated second                                            |
-| `charge_rate`        | 5       | % per simulated second while at a base                                    |
+| `charge_rate`        | 5       | % per simulated second while charging                                     |
 | `work_duration`      | 2       | Seconds to perform a task                                                 |
 | `drain_variance`     | 0.3     | A robot's real drain is 1.0 … 1.3 × the estimate                        |
 | `energy_weight`      | 5       | Bid cost per battery % a mission uses                                     |
@@ -126,13 +126,13 @@ All energy numbers are **battery percent**; distances are **map units** (map is 
 | `retry_gain`         | 10      | Battery % a refusing robot must gain before being offered that task again |
 | `risk_epsilon`       | 0.01    | Allocator: accepted chance that a mission ends below the safety floor (0 = legacy 20 % rule) |
 | `drain_noise`        | 0.1     | Per-mission random drain change (std-dev of a ×1.0 factor): payload, floor, temperature |
-| `dock_allowance`     | 100     | Map units of manoeuvring the risk rule budgets for getting into a bay at a busy base |
-| `idle_charge_after`  | 2       | Seconds idle away from base (below 80 %) before a robot goes to top up (was 10; see §7c) |
+| `dock_allowance`     | 100     | Map units of manoeuvring the risk rule budgets for getting into a busy charger |
+| `idle_charge_after`  | 2       | Seconds idle away from a charger (below 80 %) before a robot goes to top up (was 10; see §7c) |
 
 ### Mission energy
 
 ```
-mission_energy = travel(robot → task) + task.work_cost + travel(task → nearest base)
+mission_energy = travel(robot → task) + task.work_cost + travel(task → nearest charger)
 travel(d)      = d × energy_per_unit
 ```
 
@@ -141,27 +141,28 @@ exactly the robot we don't want to send.
 
 ### Worked example (reproduce this on the whiteboard)
 
-Robot at (100, 300), task at (400, 100), work cost 5 %. Bases at (100,300), (500,300), (900,300).
+Robot at (100, 300) in the middle cross-aisle, task at (400, 100) in the back one, work cost 5 %.
+The route runs along the middle cross-aisle and up the northbound aisle at x = 390.
 
 | Step                    | Calculation                                             | Energy            |
 | ----------------------- | ------------------------------------------------------- | ----------------- |
-| Travel to task          | √(300² + 200²) = 360.6 units × 0.03                 | 10.82 %           |
+| Travel to task          | route of 462.7 units × 0.03                          | 13.88 %           |
 | Do the task             | given                                                   | 5.00 %            |
-| Task → nearest base    | nearest is (500,300): √(100² + 200²) = 223.6 × 0.03 | 6.71 %            |
-| **Mission total** |                                                         | **22.52 %** |
+| Task → nearest charger | back row at (410, 30): √(10² + 70²) = 70.7 × 0.03   | 2.12 %            |
+| **Mission total** |                                                         | **21.00 %** |
 
-Default (risk) rule — planned need = (22.52 + 100 × 0.03 docking) × 1.485 = **37.9 %**:
+Default (risk) rule — planned need = (21.00 + 100 × 0.03 docking) × 1.485 = **35.7 %**:
 
-- Robot at **90 %**: 90 − 37.9 = 52.1 ≥ 5 → **eligible**.
-- Robot at **35 %**: 35 − 37.9 < 5 → **not eligible**, even though it is nearest.
+- Robot at **90 %**: 90 − 35.7 = 54.3 ≥ 5 → **eligible**.
+- Robot at **35 %**: 35 − 35.7 < 5 → **not eligible**, even though it is nearest.
 
-Legacy rule (`risk_epsilon = 0`): 90 − 22.52 = 67.5 ≥ 20 eligible; 35 − 22.52 = 12.5 < 20 not.
+Legacy rule (`risk_epsilon = 0`): 90 − 21.0 = 69.0 ≥ 20 eligible; 35 − 21.0 = 14.0 < 20 not.
 
-Bid for the 90 % robot (workload 0): `360.6 + 22.52 × 5 + 0 × 10 = 473.2`. Lower wins.
+Bid for the 90 % robot (workload 0): `462.7 + 21.00 × 5 + 0 × 10 = 567.7`. Lower wins.
 
 ### "Serviceable" tasks
 
-A task is **`Infeasible`** if even a *full* robot starting at the best base couldn't do
+A task is **`Infeasible`** if even a *full* robot starting at the best charger couldn't do
 it while keeping the reserve (e.g., a work cost of 95 %). It is marked and left alone
 rather than retried forever.
 
@@ -170,7 +171,7 @@ rather than retried forever.
 **Problem with a fixed 20 % reserve.** It gives every mission the same margin, but the
 uncertainty is not the same: if the drain estimate is 10 % off, that is 0.3 % of battery on
 a 100-unit trip and 3 % on a 1000-unit trip. So the fixed reserve is too cautious for short
-tasks near a base (it turns away robots that could safely do them) and can be too thin for
+tasks near a charger (it turns away robots that could safely do them) and can be too thin for
 long ones (they get approved, then aborted mid-way → handoffs).
 
 **What the allocator does instead** (`EnergyModel.affordable` / `planned_need`). It treats a
@@ -195,11 +196,11 @@ than under the old rule and long missions need more. Example: a 10 % mission —
 risk rule ≈ 84 %. ε is a dial: smaller ε = more cautious.
 
 **Docking allowance.** Testing showed robots coming back with little spare charge could die
-*at the base*, weaving past robots parked in other bays. The risk rule therefore budgets
+*at the charger*, weaving past parked robots. The risk rule therefore budgets
 `dock_allowance` (100 units) of manoeuvring; the old 20 % reserve had been absorbing this by accident.
 
-**Idle top-up.** A stricter gate means a robot at, say, 50 % far from base may never be
-offered anything, yet it is above the 35 % return threshold. So an idle robot away from base
+**Idle top-up.** A stricter gate means a robot at, say, 50 % may never be
+offered anything, yet it is above the 35 % return threshold. So an idle robot away from a charger
 for 2 s below 80 % goes to charge (opportunity charging). (A robot reaching its charger at exactly 0 % now charges
 instead of being marked DEAD.)
 
@@ -235,19 +236,18 @@ What differs is the **task**:
 
 - `loaded_drain` 1.35 comes from the MiR250 datasheet: 13 h at max payload vs 17.5 h empty on
   the same battery ≈ 1.35× average power. Restock : pick ≈ 5 : 1 (published Kiva-model ratio 6 : 1).
-- Generated task points stay ≥ 130 units from every base centre (outside the charging pads), so
-  work never happens among parked, charging robots (open floor). Live generation is 0.65 tasks
+- Tasks appear where that work happens (§5c). Live generation is 0.65 tasks
   per simulated second — about 85 % of the warehouse fleet's measured capacity, so robots are
   rarely idle and the backlog stays bounded (it was 0.5 before the chargers moved closer to the work).
 - **Transport energy:** `mission = travel(robot→pickup) + work + 1.35·travel(pickup→drop) +
-  travel(drop→nearest base)`. The risk gate covers the whole thing, so a long loaded trip
+  travel(drop→nearest charger)`. The risk gate covers the whole thing, so a long loaded trip
   automatically needs a bigger margin.
 
 ---
 
 ## 5c. The warehouse floor (`core/layout.py`)
 
-The default floor is a structured warehouse instead of an open floor with tasks anywhere. It
+The floor is a structured warehouse. It
 follows the standard flow *receiving → put-away → storage → picking → packing → shipping* in a
 **U shape** (all docks on one wall), the shape guides recommend for small sites
 (sources in `REFERENCES.md`, "Warehouse layout").
@@ -285,8 +285,7 @@ follows the standard flow *receiving → put-away → storage → picking → pa
 - **Choosing a bay — one robot per charger.** A returning robot takes the nearest free bay (by
   route) that its battery can reach and keeps it while it stays free. Only if none is in reach does
   it wait 45 units short of a taken one; the robot there gives way once it is charged. It docks only
-  exactly in an empty bay. (The open floor lets a robot charge beside a taken bay, which its
-  published results assume.)
+  exactly in an empty bay.
 - **Idle robots park.** A robot with nothing to do drives to a free bay instead of standing where
   its last task ended, and can still be given work on the way. Before, two idle robots in a one-way
   aisle could block it for good: tasks were carried in, abandoned and re-auctioned endlessly.
@@ -294,11 +293,8 @@ follows the standard flow *receiving → put-away → storage → picking → pa
   scan at a reserve (60 %) or forward shelf; transport is put-away *receiving → shelf* (50 %),
   order *forward shelf → packing* (25 %) or dispatch *packing → shipping* (25 %). Hand-placed
   points are moved out of racks to the nearest face (`snap`).
-- **Capacity**: about 0.75 tasks/s for 18 robots (430 jobs in 500 s at saturation, more than the
-  open floor's ~370 despite longer routes). At 0.65 tasks/s the backlog stays ~20 and robots are
+- **Capacity**: about 0.75 tasks/s for 18 robots (430 jobs in 500 s at saturation). At 0.65 tasks/s the backlog stays ~20 and robots are
   idle ~13 % of the time; at 0.5 the fleet is idle ~36 % (it simply runs out of work).
-- `LAYOUT=open docker compose up` (ROS parameter `warehouse_layout = 0`) gives the original open
-  floor with three round pads. All results in §12 were measured on that floor.
 
 ## 6. The robot state machine (`core/robot_model.py`)
 
@@ -316,36 +312,36 @@ until its task is done) and a progress fraction.
     │  │ battery<35%     │ remaining mission    │ remaining mission
     │  ▼                 ▼ unaffordable         ▼ unaffordable
     │ RETURNING ◄────────┴─────────────────────┘     (task released)
-    │     │ arrived at base
+    │     │ arrived at charger
     │     ▼
     └─ CHARGING (+5 %/s, rejoins IDLE at ≥ 80 %)
 
-   any state with battery = 0 away from a base ──► DEAD
+   any state with battery = 0 away from a charger ──► DEAD
 ```
 
 | State         | What the robot is doing                                                                  | Eligible for tasks? |
 | ------------- | ---------------------------------------------------------------------------------------- | ------------------- |
-| `IDLE`      | Waiting. At a base it keeps charging to 100 %. Away from base, below 35 % it heads home (or after 2 s unused below 80 %). | Yes |
+| `IDLE`      | Parked in a charger (charging to 100 %), or driving to a free one to park: never standing in a walkway. Below 35 % (or after 2 s unused below 80 %) it goes to charge. | Yes |
 | `EXECUTING` | Driving to its task                                                                      | No                  |
 | `WORKING`   | Performing the task (2 s)                                                                | No                  |
-| `RETURNING` | Driving to the nearest base                                                              | No                  |
-| `CHARGING`  | At a base, gaining battery                                                               | No (until ≥ 80 %)  |
+| `RETURNING` | Driving to a free charger                                                                | No                  |
+| `CHARGING`  | In a charger, gaining battery                                                            | No (until ≥ 80 %)  |
 | `DEAD`      | Stranded with an empty battery                                                           | No                  |
 
 **Per-tick abort check** (the "calculates the cost of the next task" requirement):
 
 ```
-remaining = mission_energy(current position → task → nearest base)    # while EXECUTING
-          = work_left_fraction × work_cost + return(task → base)      # while WORKING
+remaining = mission_energy(current position → task → nearest charger)    # while EXECUTING
+          = work_left_fraction × work_cost + return(task → charger)     # while WORKING
 abort if  battery − remaining × drain_factor < safety_floor (5 %)
 ```
 
 `drain_factor` is the robot's own real consumption multiplier (1.0 – 1.3,
 seeded from its ID, hidden from the allocator).
 
-**Why abort is safe:** by the triangle inequality, going from the *current* position to
-the nearest base is never more expensive than going via the task, so a robot that
-aborts when the *via-task* budget is exhausted can still reach a base.
+**Why abort is usually safe:** going straight to a charger normally costs no more than going via
+the task, so a robot that aborts when the *via-task* budget runs out can still reach one. One-way
+aisles can break this (leaving an aisle may mean going round), which the 5 % floor has to absorb.
 
 ---
 
@@ -373,7 +369,9 @@ Properties worth stating:
   optimal (an assignment problem solver would be), but it's O(tasks × robots).
 - **Workload term** spreads work so the same robots don't do everything.
 - **Local bookkeeping:** after assigning, the allocator marks that robot busy in its own
-  view immediately, so it isn't double-booked before the robot's next 20 Hz broadcast.
+  view and keeps it that way until the robot's broadcast confirms it, so it isn't double-booked.
+- **Nothing waits forever:** a task a robot never shows as its own for ~3 s, or whose robot goes
+  silent for 5 s, is auctioned again; a give-back from a robot that no longer owns the task is ignored.
 
 ### The retry-loop bug (good story for questions)
 
@@ -416,29 +414,12 @@ separate "go around" logic.
 - *Exact arrival:* a robot drives right onto its task point or charging bay
   (`dock_tol` = 2 units). Only if another robot is already parked on that spot does it settle
   beside it, at the edge (`arrive_tol` = 27 units), so a parked robot can never block a task forever.
-  A robot that is idle and close to its own bay steps into the bay before charging.
+  Chargers are the exception: a robot only ever docks exactly in an empty one.
 - *Jams:* if the last 12 moves cover a lot of path but little net distance (dithering in a
   pocket between two chargers), the robot **holds still for 4 simulated seconds** and
   retries. A waiting robot costs no energy.
 - *Detours cost battery:* moving around others lengthens the path, so the robot-side
   energy check uses `detour_factor` = 1.25 on top of its drain factor.
-
-**Docking at a free bay (the inner-bay trap).** Each base has 20 bays on a sunflower spiral,
-34 units apart. Passing *between* two parked robots needs 2 × 26 = 52 units, so once robots charge
-in the outer bays, the inner bays are walled in. Originally each robot docked at its own fixed
-bay; a robot whose bay was inside held, then circled the pad until its battery ran out (traced
-in demanding runs: 10 deaths in 10 runs). Now a returning robot docks at the **nearest free bay**
-(re-picked every 1 s and whenever it gets stuck) — like real fleets, where any free charger
-will do. Deaths in the same runs dropped from 10 to 2. Regression test:
-`test_robot_whose_inner_bay_is_walled_in_docks_at_a_free_bay`.
-
-**Docking bays (`core/energy.py: bay_point`).** Previously every robot returned to the
-exact base centre, so they stacked. Now each robot has its **own bay** at its nearest base,
-placed on a sunflower (golden-angle) spiral: `r = 24·√(id − 0.5)`, `angle = id·137.5°`.
-Bays are ≥ 34 units apart, so 18–20 robots can all charge at once. The allocator and the
-robot both cost the return trip **to the robot's own bay**, and robots start parked in their bays.
-The dashboard draws each base as a dashed pad with a small ring for every bay; select a robot
-and its own bay is highlighted.
 
 **What is verified.**
 - Headless (exact positions): minimum gap is 26.0 in every 18-robot run; head-on and
@@ -446,14 +427,13 @@ and its own bay is highlighted.
 - Live ROS 2, 18 robots, positions dead-reckoned to a common instant
   (`scripts/separation_check.py`, 60 s, ~91,000 pair-samples per speed): closest approach
   19.9 units at 3× and 17.5 at 10×, with 5 and 8 pair-samples below 26 (< 1 in 10,000).
-  The closest pairs were robots of the same base: near-contacts happen while robots drive
+  (Measured before the warehouse floor.) Near-contacts happen while robots drive
   exactly into neighbouring docking bays, where clearance is tightest and message latency
   grows with sim speed. Before exact docking (robots stopped at the edge of their bay) it
   was 24.5. Avoidance is good but not a mathematical guarantee over a network.
 
-**Honest limits.** Avoidance is reactive (no global path planning), so a blocked robot
-waits rather than reroutes; there are no static obstacles/walls; and a parked robot
-never yields to a passing one.
+**Honest limits.** Avoidance is reactive: a robot follows its aisle route and waits if it is
+blocked rather than rerouting, so a dead robot in an aisle can block it.
 
 ---
 
@@ -472,7 +452,7 @@ time-extended allocation (the Open-RMF fleet manager also bids on finish time), 
 demanding drain the risk gate marked long cross-map transports *infeasible* — even a full robot
 cannot carry them with a 1 % risk. The old fixed rule accepted them and finished them only through
 hundreds of unplanned mid-route handoffs. Now the allocator **plans the relay**: it splits the route
-into 2–4 equal legs (relay points pushed out of the charging pads), each of which passes the gate
+into 2–4 equal legs (hand-over points kept out of aisles and chargers), each of which passes the gate
 for a full robot. Leg *k+1* stays *Blocked* until leg *k* has delivered the load to the relay point;
 the job counts as completed once, when the last leg finishes. Prior art: task relaying with
 recharges (Calvo & Capitán, IEEE T-RO 2025). What is ours is planning the relay *from the risk gate*.
@@ -542,7 +522,7 @@ that capacity the live task rate was raised to 0.65 tasks/s (robots idle ~13 %, 
 - `TaskReleased`: `robot_id, task_id, reason, battery, set_down, x, y`
   — `reason` ∈ `insufficient_battery`, `low_battery`, `battery_depleted`, `busy`; `set_down` =
   the robot left its load at (x, y)
-- `SwarmState`: robots[], tasks[], bases[], fleet_size, active_tasks, completed_count (jobs),
+- `SwarmState`: robots[], tasks[], fleet_size, active_tasks, completed_count (jobs),
   handoff_count, relay_count, avg_battery, auto_gen, sim_speed — published at 10 Hz
 - `AddTask.srv`: `x, y, priority, work_cost, kind, has_drop, dx, dy → task_id, success, message`
 
@@ -569,8 +549,8 @@ src/
 └── battery_swarm/                 # the Python package
     ├── battery_swarm/
     │   ├── core/                  # ← no ROS imports; this is the "brain"
-    │   │   ├── config.py          #    SwarmConfig dataclass + default base positions
-    │   │   ├── tasks.py           #    task KINDS and random_task()
+    │   │   ├── config.py          #    SwarmConfig dataclass (all tunables)
+    │   │   ├── tasks.py           #    task KINDS; layout.py: the warehouse floor
     │   │   ├── energy.py          #    EnergyModel: travel, mission_energy (+ loaded leg), risk gate, bays
     │   │   ├── robot_model.py     #    RobotModel: states incl. CARRYING, queue one task, abort, free-bay docking
     │   │   └── allocator.py       #    Allocator: auction, finish-time bids, relays, drain learning, retry guard
@@ -579,7 +559,7 @@ src/
     │   ├── allocator_node.py      #    wraps Allocator; services; auto task generation; state publisher
     │   ├── dashboard_node.py      #    HTTP server (stdlib) + ROS subscriptions/clients
     │   └── web/index.html         #    the single-page dashboard
-    ├── launch/swarm.launch.py     # starts allocator + dashboard + N robots, spread around the bases
+    ├── launch/swarm.launch.py     # starts allocator + dashboard + N robots, parked in the chargers
     └── test/test_core.py          # 49 tests
 scripts/smoke_test.py, smoke.sh    # end-to-end handoff check on the live ROS system
 scripts/compare_policies.py        # headless ablation with confidence intervals
@@ -627,7 +607,7 @@ trend line), **Open tasks** (waiting / claimed next / in progress / infeasible +
 ### Map
 Crisp on high-DPI screens; labels have a dark halo and are drawn last so robots never hide them.
 The warehouse floor plan is drawn underneath: dock zones, racks with shelf lines, one-way chevrons
-in every aisle, and the two charging rows (open floor: base pads with their 20 bays). Routes are
+in every aisle, and the two charging rows. Routes are
 drawn along the aisles, as the server computes them. **Zoom** 100–400 % with − / +, pinch,
 ⌘/Ctrl + scroll or double-click (the % button resets); drag to pan when zoomed in. A plain scroll
 still scrolls the page and shows how to zoom. Shapes scale with the zoom, text does not. Robots are
@@ -640,7 +620,7 @@ next task, and the charger it would return to are drawn); hover for a tooltip; *
 "Labels" and "Routes" toggles reduce clutter. The legend uses the same glyphs as the map.
 
 ### Selected robot
-State, battery (bullet bar with ticks at 35 % and 80 %), position and nearest base, current task
+State, battery (bullet bar with ticks at 35 % and 80 %), position (zone or aisle), current task
 (kind, route, progress bar, ETA), the task it has claimed next, mission energy, and **learned drain
 vs true hidden drain**. *Force battery %* sets the robot's battery — select a working robot, 8 %,
 apply, to demonstrate a give-back (and, for a transport, the load being set down).
@@ -668,7 +648,7 @@ kind's typical value. A transport without a drop-off is rejected with a message.
 ### Dashboard HTTP API (useful for scripting)
 
 ```
-GET  /api/state      snapshot: ts, robots, tasks, bases (+bays), stats, events, history, kinds, limits
+GET  /api/state      snapshot: ts, robots, tasks, stations (chargers), layout, stats, events, history, kinds, limits
 POST /api/task       {"kind":"transport","x":300,"y":150,"dx":800,"dy":450,"priority":5}
 POST /api/battery    {"robot_id":7,"battery":8}
 POST /api/autogen    {"enabled":false}
@@ -689,9 +669,13 @@ factor so the load scales with the speed. Default is 3× (`SIM_SPEED` env /
 
 ## 12. Testing — what is proven and how
 
+> The calibration and ablation numbers below (and in the paper and deck) were measured on the earlier open-floor version of the project (code at commit `4cfa0c3`),
+> which has since been removed. The scripts now run on the warehouse; their results have not been
+> regenerated there.
+
 | Layer | How |
 |---|---|
-| Unit + headless (no ROS) | `pytest src/battery_swarm/test` — **68 tests**: idle robots leave aisles, charger choice and giving way, lost or doubled assignments, splitting a transport no full robot can take; regressions from a code review (route-distance cache at aisle ends, best-case start cost with one-way aisles, zero drain variance, give-back while carrying, relay points never in an aisle or on a charger, zero work time), one robot per charger; warehouse routes never cross a rack and obey one-way aisles, routing around a rack, hand-placed points moved out of racks, tasks spawn in their zones, 18-robot warehouse run with no deaths or rack contact; energy (return trip, loaded leg), task kinds, transport load→carry→unload, set-down and carry-on, robot (refuse, abort, recharge, idle top-up, charging at 0 %), allocator (skip low battery, defer, infeasible, reassign, no refuse/re-offer loop), risk gate (margin grows with mission, ε ordering, ε = 0 legacy), finish-time queueing (near busy robot beats far idle one; both missions budgeted; abort releases the queued task), relays (legs serviceable, unblock in order, count once, relay points off the pads), drain learning (hungry vs efficient robot learned; gate changes per robot), free-bay docking (walled-in inner bay), collision avoidance, 18-robot swarm runs |
+| Unit + headless (no ROS) | `pytest src/battery_swarm/test` — **67 tests**: late give-backs, silent robots, idle robots leave aisles, charger choice and giving way, lost or doubled assignments, splitting a transport no full robot can take; regressions from a code review (route-distance cache at aisle ends, best-case start cost with one-way aisles, zero drain variance, give-back while carrying, relay points never in an aisle or on a charger, zero work time), one robot per charger; warehouse routes never cross a rack and obey one-way aisles, routing around a rack, hand-placed points moved out of racks, tasks spawn in their zones, 18-robot warehouse run with no deaths or rack contact; energy (return trip, loaded leg), task kinds, transport load→carry→unload, set-down and carry-on, robot (refuse, abort, recharge, idle top-up, charging at 0 %), allocator (skip low battery, defer, infeasible, reassign, no refuse/re-offer loop), risk gate (margin grows with mission, ε ordering, ε = 0 legacy), finish-time queueing (near busy robot beats far idle one; both missions budgeted; abort releases the queued task), relays (legs serviceable, unblock in order, count once), drain learning (hungry vs efficient robot learned; gate changes per robot), collision avoidance, 18-robot swarm runs |
 | Does the gate keep its promise? | `scripts/risk_calibration.py` |
 | Which feature helps how much? | `scripts/compare_policies.py` (ablation, 95 % CIs) |
 | End-to-end on real ROS 2 | `scripts/smoke.sh`: force a working robot to 8 %, require it gives the task back and a *different* robot completes it — PASS after every change |
@@ -778,8 +762,7 @@ a normal approximation, not a guarantee.
 - **Rare robot losses remain** in demanding runs (about 2 in 10 runs of 18 robots), from the
   reactive planner circling in a crowd — not from the energy estimate.
 - **No real charger queue** — warehouse: 24 bays for up to 20 robots, one robot per bay; a robot
-  finding its bay taken waits nearby or picks another free bay (no first-come ordering). Open
-  floor: 20 bays per base, a robot may charge beside a taken one.
+  finding its bay taken waits nearby or picks another free bay (no first-come ordering).
 - **One queued task per robot**, relays split only into equal straight-line legs, and work
   already done on a scan or restock is not kept when a robot gives it back (loads are).
 - **Energy model is linear** in distance; real batteries are non-linear (load, payload, temperature).
@@ -789,7 +772,7 @@ a normal approximation, not a guarantee.
 
 ### Natural extensions
 
-Charger queues (k chargers per base, pick a base by travel + expected wait); shelves and aisles
+Charger queues (fewer chargers, pick one by travel + expected wait); shelves and aisles
 with a lane graph and A*; non-linear (CC-CV) charging; decentralised bidding; per-robot state
 timeline and battery history on the dashboard; replay via `ros2 bag` + Foxglove; task deadlines;
 Gazebo/Nav2 integration.
@@ -826,13 +809,13 @@ checking is cheap and safe.
 Only the allocator assigns; it marks the winner busy immediately and tasks have a single
 `assigned_to`. Robots ignore assignments not addressed to them.
 
-**What if a robot runs out of battery away from a base?**
+**What if a robot runs out of battery away from a charger?**
 It goes `DEAD`, drops its task (`battery_depleted`), and the task is re-auctioned. The
 reserve and safety floor make this rare; tests assert 0 deaths in normal runs.
 
 **How is this "battery-aware" vs. plain nearest-robot?**
 Plain nearest-robot ignores energy; it will happily send a 20 % robot on a 25 % mission.
-Here the *return-to-base* energy is part of eligibility, and the robot re-checks it
+Here the *return-to-charger* energy is part of eligibility, and the robot re-checks it
 continuously.
 
 **Why a custom ROS 2 package and not Nav2/Gazebo?**
@@ -872,7 +855,7 @@ no return, using Nav2.
 | Idea | Paper / synopsis | This project |
 |---|---|---|
 | Battery in the bid | cost blends distance and charge | `distance + 5·energy% + 10·workload` |
-| Return trip counted | pod to station in self cost | `mission_energy` includes task to own bay |
+| Return trip counted | pod to station in self cost | `mission_energy` includes task to nearest charger |
 | Battery model | linear | linear, plus hidden per-robot drain factor |
 | Charge when low | charging task under threshold | idle under 35% returns, rejoins at 80% |
 | Safety margin | decline if breached | risk gate (P(end < 5 %) ≤ 1 %) to accept, 5% floor to continue |
@@ -902,7 +885,7 @@ per-robot docking bays; real ROS 2 nodes, a live dashboard and an end-to-end tes
 **Handoff** — a task given back by one robot and completed by another.
 **Reserve** — battery % that must remain after a mission (allocator side, 20 %).
 **Safety floor** — minimum battery % a robot lets itself end a mission at (5 %).
-**Mission energy** — travel + work + return-to-base energy.
-**Serviceable** — could be done by a full robot from the best base within the reserve.
+**Mission energy** — travel + work + return-to-charger energy.
+**Serviceable** — could be done by a full robot from the best charger within the reserve.
 **Transient-local QoS** — a topic keeps its last message for subscribers that join later.
 **Drain factor** — a robot's real energy use ÷ the nominal estimate.

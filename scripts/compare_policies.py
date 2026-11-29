@@ -23,13 +23,12 @@ difference in jobs completed against the fixed 20% baseline.
 Run: PYTHONPATH=src/battery_swarm python3 scripts/compare_policies.py [seeds]
 """
 import math, random, statistics, sys
-from battery_swarm.core.config import SwarmConfig, DEFAULT_BASES as BASES
-from battery_swarm.core.layout import OpenFloor, bay_point
+from battery_swarm.core.config import SwarmConfig
+from battery_swarm.core.layout import Warehouse
 from battery_swarm.core.robot_model import RobotModel, TaskSpec, DEAD, CHARGING, RETURNING
 from battery_swarm.core.allocator import Allocator, DrainBelief
 
-OPEN = dict(warehouse_layout=0.0, idle_charge_after=10.0)   # the floor + settings docs/results were measured on
-FLOOR = OpenFloor(BASES)                                    # its task generator
+FLOOR = Warehouse()
 PROFILES = {
     'default': dict(),
     'demanding': dict(energy_per_unit=0.06, charge_rate=2.0, drain_variance=0.5),
@@ -53,11 +52,11 @@ WARMUP = 50.0
 
 def run(cfg, seed, rate=1.2, seconds=400, n=18, dt=0.1, oracle=False):
     rng = random.Random(seed)
-    robots = {i: RobotModel(i, *bay_point(BASES[(i - 1) % 3], i), cfg, BASES,
+    robots = {i: RobotModel(i, *FLOOR.start_bay(i - 1), cfg,
                             drain_factor=1 + rng.uniform(0, cfg.drain_variance),
                             rng=random.Random(seed * 1000 + i))
               for i in range(1, n + 1)}
-    alloc, specs = Allocator(cfg, BASES), {}
+    alloc, specs = Allocator(cfg), {}
     if oracle:                                   # the allocator is told each robot's true drain
         for i, r in robots.items():
             alloc.beliefs[i] = DrainBelief(r.drain_factor, 1e-9, fixed=True)
@@ -120,7 +119,7 @@ def main(seeds=range(1, 11)):
             base = None
             for name, ok in POLICIES.items():
                 ok = dict(ok); oracle = ok.pop('oracle', False)
-                rs = [run(SwarmConfig(**{**OPEN, **pk, **ok}), s, rate, oracle=oracle) for s in seeds]
+                rs = [run(SwarmConfig(**{**pk, **ok}), s, rate, oracle=oracle) for s in seeds]
                 if name == 'fixed 20%':
                     base = rs
                 d = ci([a['done'] - b['done'] for a, b in zip(rs, base)]) if base else (float('nan'), 0)

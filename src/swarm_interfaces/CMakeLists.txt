@@ -6,7 +6,6 @@ find_package(rosidl_default_generators REQUIRED)
 find_package(builtin_interfaces REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
-  "msg/Base.msg"
   "msg/RobotState.msg"
   "msg/Task.msg"
   "msg/TaskAssignment.msg"
