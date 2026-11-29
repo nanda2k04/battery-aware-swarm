@@ -617,7 +617,7 @@ def test_warehouse_routes_stay_out_of_racks_and_follow_one_way_aisles():
             for y0, y1 in (WL.BLOCK_A, WL.BLOCK_B):
                 if y0 < p[1] < y1 and y0 < q[1] < y1 and abs(q[1] - p[1]) > 1:
                     d = WL.AISLE_DIR[w._aisle(p[0])]                       # ... only in the aisle's direction
-                    assert (q[1] - p[1]) * d > 0, (a, b, p, q)
+                    assert (q[1] - p[1]) * d >= -WL.REVERSE, (a, b, p, q)  # (or just back up)
 
 
 def test_warehouse_route_around_a_rack_uses_the_one_way_loop():
@@ -903,3 +903,10 @@ def test_picked_up_robot_charges_in_a_free_bay_and_works_again():
     run(r, 20)
     assert r.state == IDLE and r.assign(TaskSpec(1, 850.0, 300.0, 1.0)) == []
     assert not r.recover()                             # only dead robots are collected
+
+
+def test_robot_nudged_just_past_its_target_backs_up_instead_of_looping_round():
+    target = (82.0, 180.0)                             # in a southbound aisle
+    assert W.dist((82.0, 190.0), target) == 10.0
+    assert W.dist((82.0, 180.0 + WL.REVERSE - 1), target) == WL.REVERSE - 1
+    assert W.dist((82.0, 238.0), (82.0, 130.0)) > 300  # further back is still one-way

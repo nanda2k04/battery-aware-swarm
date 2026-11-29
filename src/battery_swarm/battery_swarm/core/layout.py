@@ -40,6 +40,9 @@ EDGE_CLEAR = 15.0                             # hand-placed points stay this far
 DOCK_MARGIN = (25.0, 20.0)                    # generated dock points: x, y distance from the zone's edges
 # One-way aisles, alternating (as in Kiva-style robot warehouses): +1 southbound, -1 northbound.
 # Two-way aisles jammed at their ends (head-on robots at the doorways).
+# A robot may back up this far in its own aisle: nudged just past its target it would otherwise
+# loop round the next aisle (~450 units) and often give the task back.
+REVERSE = 60.0
 AISLE_DIR = [1 if j % 2 == 0 else -1 for j in range(RACKS + 1)]
 DOCK_Y = (525.0, 595.0)                       # docks (front cross-aisle 85 tall, chargers beside it)
 BAY_Y, BAY_PITCH, BACK_BAYS = 30.0, 36.0, 8    # back-wall charging row
@@ -170,8 +173,8 @@ class Warehouse:
     def _path(self, a: Point, b: Point) -> List[Point]:
         """Full polyline a .. b, the shorter of the southbound and northbound options."""
         (la, ja), (lb, jb) = self._level(*a), self._level(*b)
-        if la == lb and (la not in (1, 3) or (ja == jb and (b[1] - a[1]) * AISLE_DIR[ja] >= 0)):
-            return [a, b]                        # same open area (or downstream in our aisle): straight
+        if la == lb and (la not in (1, 3) or (ja == jb and (b[1] - a[1]) * AISLE_DIR[ja] >= -REVERSE)):
+            return [a, b]                        # same open area, or ahead (or just behind) in our aisle
         options = [p for p in (self._walk(a, b, +1), self._walk(a, b, -1)) if p is not None]
         return min(options, key=self._length) if options else [a, b]   # (one always exists)
 

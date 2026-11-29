@@ -87,6 +87,8 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tr.sel{backgroun
 #detail .w{display:inline-block;text-align:right}
 #detail .none{color:var(--faint)}
 #sel-card .card-h{flex-wrap:nowrap}#d-hint{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.pu{height:22px;line-height:1;padding:0 9px;font-size:12px;font-weight:600;vertical-align:middle;background:var(--red);border-color:var(--red);color:#fff}.pu:hover{background:#e04545}.pu:disabled{opacity:.5}
+#toast{position:fixed;right:18px;bottom:18px;max-width:340px;padding:9px 13px;border-radius:8px;background:var(--panel2);border:1px solid var(--line);border-left:3px solid var(--red);font-size:13px;pointer-events:none;opacity:0;transform:translateY(6px);transition:opacity .25s,transform .25s;z-index:6}#toast.show{opacity:1;transform:none}
 .empty{color:var(--mute);font-size:13px}
 .ops{display:flex;gap:8px;align-items:end;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
 .chips{display:flex;gap:6px;flex-wrap:wrap}.chips button{font-size:12px;padding:2px 9px;border-radius:99px}
@@ -140,8 +142,7 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tr.sel{backgroun
   <section class="card" id="sel-card"><div class="card-h"><h2>Selected robot</h2><span class="sub" id="d-hint">click a robot on the map or a row below</span></div>
    <div id="detail"></div>
    <div class="ops"><div><label for="fb-val">Force battery %</label><input id="fb-val" value="8"></div><button id="fb" disabled>Apply to selected</button>
-    <button id="pu" disabled title="A worker collected this dead robot: put it in a free charger">Picked up</button>
-    <span class="sub" style="font-size:12px">demo: forces a handoff</span></div>
+    <span class="sub" style="font-size:12px">demo: forces a mid-task handoff</span></div>
   </section>
   <section class="card fill"><div class="card-h"><h2>Robots</h2>
    <div class="toggles"><button id="sort-att" class="on">Needs attention first</button><button id="sort-id">By ID</button></div></div>
@@ -158,7 +159,7 @@ tbody tr{cursor:pointer}tbody tr:hover{background:var(--panel2)}tr.sel{backgroun
   <div class="log" id="log" role="log" aria-live="polite"></div>
  </section>
 </main>
-<div id="tip"></div>
+<div id="toast" role="status"></div><div id="tip"></div>
 
 <script>
 'use strict';
@@ -423,7 +424,6 @@ $('sort-id').onclick = () => { sortMode = 'id'; $('sort-id').classList.add('on')
 $('auto').onclick = () => post('/api/autogen', {enabled: !S.stats.auto_gen});
 document.querySelectorAll('#speed button').forEach(b => b.onclick = () => post('/api/speed', {speed: +b.dataset.s}));
 $('fb').onclick = () => { if (sel != null) post('/api/battery', {robot_id: sel, battery: +$('fb-val').value}); };
-$('pu').onclick = () => { if (sel != null) post('/api/pickup', {robot_id: sel}); };
 document.querySelectorAll('#chips button').forEach(b => b.onclick = () => { b.classList.toggle('off'); $('log').classList.toggle('hide-' + b.dataset.k); });
 $('place').onclick = () => { placing = placing ? null : 'pickup'; place = {}; cv.classList.toggle('placing', !!placing); $('place').classList.toggle('on', !!placing); hint(); };
 function hint(){ const k = $('f-kind').value, ks = (S.kinds || []).find(x => x.name === k);
@@ -447,7 +447,8 @@ function sync(tbody, items, key, html, cls){ const have = new Map([...tbody.chil
 const bullet = b => `<span class="bb" title="${b.toFixed(0)}%"><i style="width:${Math.max(0, Math.min(100, b))}%;background:${battCol(b)}"></i><b style="left:${LIM.low}%"></b><b style="left:${LIM.resume}%"></b></span>`;
 const stDot = s => `<span class="dot" style="background:${s === 'IDLE' ? '#1d2330' : s === 'DEAD' ? '#5a1f23' : stateCol(s)};${s === 'IDLE' ? 'box-shadow:inset 0 0 0 2px ' + C.idle : ''};color:${s === 'DEAD' ? C.red : '#0b0e14'}">${GLYPH[s] || ''}</span>`;
 const att = r => r.state === 'DEAD' ? 0 : r.battery < LIM.reserve ? 1 : r.battery < LIM.low ? 2 : r.state === 'RETURNING' ? 3 : r.state === 'CHARGING' ? 4 : ACTIVE.has(r.state) ? 5 : 6;
-$('robots').onclick = e => { const tr = e.target.closest('tr'); if (tr) selectRobot(+tr.dataset.k); };
+$('robots').onclick = e => { const tr = e.target.closest('tr'); if (!tr) return;
+  if (e.target.closest('.pu')){ e.target.disabled = true; post('/api/pickup', {robot_id: +tr.dataset.k}); } else selectRobot(+tr.dataset.k); };
 $('tasks').onclick = e => { const tr = e.target.closest('tr'); if (tr) selectTask(+tr.dataset.k); };
 $('log').onclick = e => { const d = e.target.closest('div[data-r]'); if (d && +d.dataset.r > 0) selectRobot(+d.dataset.r); };
 
@@ -460,10 +461,10 @@ function kpi(id, v, c, alert){ const el = $(id); el.querySelector('.v').innerHTM
 function render(){
   const R = S.robots, T = S.tasks, st = S.stats || {}, hist = S.history || [];
   // KPI tiles, each with context
-  const dead = R.filter(r => r.state === 'DEAD'), lost = dead.length, charging = R.filter(r => r.state === 'CHARGING' || r.state === 'RETURNING').length,
+  const lost = R.filter(r => r.state === 'DEAD').length, charging = R.filter(r => r.state === 'CHARGING' || r.state === 'RETURNING').length,
         busy = R.filter(r => ACTIVE.has(r.state)).length, low = R.filter(r => r.state !== 'DEAD' && r.battery < LIM.low).length;
   const minB = R.length ? Math.min(...R.filter(r => r.state !== 'DEAD').map(r => r.battery)) : 0;
-  kpi('k-fleet', `${R.length - lost}<span class="sub"> / ${R.length}</span>`, (lost ? `<span class="crit">${dead.map(r => 'R' + r.id).join(', ')} need${lost > 1 ? '' : 's'} pickup</span> · ` : '') + `${busy} busy · ${charging} charging`, lost > 0);
+  kpi('k-fleet', `${R.length - lost}<span class="sub"> / ${R.length}</span>`, `${busy} busy · ${charging} charging · ` + (lost ? `<span class="crit">${lost} dead</span>` : '0 dead'), lost > 0);
   kpi('k-batt', `${(st.avg_battery ?? 0).toFixed(0)}%`, `lowest ${isFinite(minB) ? minB.toFixed(0) : '–'}%` + (low ? ` · <span class="warn">${low} below ${LIM.low}%</span>` : ''));
   const waiting = T.filter(t => t.status === 'Pending').length, infeas = T.filter(t => t.status === 'Infeasible').length,
         queued = T.filter(t => t.status === 'Queued').length;
@@ -484,7 +485,7 @@ function render(){
   const rows = R.slice().sort((a, b) => sortMode === 'att' ? (att(a) - att(b) || a.battery - b.battery || a.id - b.id) : a.id - b.id);
   sync($('robots'), rows, r => r.id, r => `<td><span class="st">${stDot(r.state)}<b>R${r.id}</b></span></td>
     <td>${STATE_LABEL[r.state] || r.state}</td><td class="num ${battCls(r.battery)}">${r.battery.toFixed(0)}%</td><td>${bullet(r.battery)}</td>
-    <td>${r.task > 0 ? `<span class="k-glyph">${KG[r.kind] || ''}</span> T${r.task}` + (r.next > 0 ? ` <span class="sub">→ T${r.next}</span>` : '') : '<span class="sub">–</span>'}</td>
+    <td>${r.state === 'DEAD' ? '<button class="pu" title="Collected by a worker: continue from a free charger">Picked up</button>' : r.task > 0 ? `<span class="k-glyph">${KG[r.kind] || ''}</span> T${r.task}` + (r.next > 0 ? ` <span class="sub">→ T${r.next}</span>` : '') : '<span class="sub">–</span>'}</td>
     <td>${r.task > 0 ? `<span class="pb"><i style="width:${(r.progress * 100).toFixed(0)}%"></i></span>` : ''}</td>
     <td class="num">${r.task > 0 ? r.eta.toFixed(0) : ''}</td>
     <td class="num">${r.drain_n ? r.drain_est.toFixed(2) : '<span class="sub">–</span>'} <span class="sub">(${r.drain.toFixed(2)})</span></td><td class="num">${r.workload}</td>`, r => r.id === sel ? 'sel' : '');
@@ -511,7 +512,7 @@ function whereIs(x, y){ const L = S.layout, inR = (r, m = 0) => x >= r[0] - m &&
    values update, and a row with nothing to report shows a dash. */
 const DETAIL_ROWS = ['Robot', 'State', 'Battery', 'Position', 'Task', 'Route', 'Progress', 'Energy', 'Next', 'Drain', 'Completed'];
 const NONE = '<span class="none">–</span>';
-function detail(){ const r = S.robots.find(x => x.id === sel); $('fb').disabled = !r; $('pu').disabled = !r || r.state !== 'DEAD';
+function detail(){ const r = S.robots.find(x => x.id === sel); $('fb').disabled = !r;
   $('d-hint').textContent = r ? 'Esc to clear' : 'click a robot on the map or a row below';
   const v = {};
   if (r){
@@ -534,10 +535,14 @@ function detail(){ const r = S.robots.find(x => x.id === sel); $('fb').disabled 
   if ($('detail')._h !== html){ $('detail').innerHTML = html; $('detail')._h = html; } }
 
 /* ---------- event log: append new lines only ---------- */
+/* A short note that comes and goes by itself; it takes no space and blocks no clicks. */
+let toastT = null;
+function toast(text){ const t = $('toast'); t.textContent = text; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 4000); }
 const seen = new Set();
 const SEV = {assigned:'●', deferred:'◐', handoff:'▲', infeasible:'✕', relay:'⇄', pickup:'⚑'};
-function logEvents(evts){ const box = $('log'), fresh = [];
+function logEvents(evts){ const box = $('log'), fresh = [], first = !seen.size;
   for (const e of evts){ const k = e.t + '|' + e.text; if (seen.has(k)) break; seen.add(k); fresh.push(e); }
+  const died = first ? [] : fresh.filter(e => e.kind === 'pickup'); if (died.length) toast(died.map(e => e.text).join('  ·  '));
   for (let i = fresh.length - 1; i >= 0; i--){ const e = fresh[i], d = document.createElement('div');
     d.className = e.kind; d.dataset.r = e.robot ?? -1;
     d.innerHTML = `<time>${esc(e.t)}</time><span class="sev-${e.kind}">${SEV[e.kind] || '·'}</span><span>${esc(e.text)}</span>`;
