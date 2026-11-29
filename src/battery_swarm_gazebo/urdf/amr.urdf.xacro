@@ -1,0 +1,137 @@
+<?xml version="1.0"?>
+<!-- Differential-drive warehouse AMR (round, 0.62 m, ~35 kg), the kind of unit a goods-to-person
+     warehouse uses. Two driven wheels through ros2_control (diff_drive_controller, the same
+     controller a real robot runs), two casters, a 360 deg 2D lidar, an IMU and charging contacts
+     at the front. Frames are prefixed with the robot's namespace (robot_N/...). -->
+<robot name="amr" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:arg name="prefix" default="robot_1/"/>
+  <xacro:arg name="namespace" default="/robot_1"/>
+  <xacro:arg name="controllers" default=""/>
+  <xacro:property name="p" value="$(arg prefix)"/>
+  <xacro:property name="body_r" value="0.31"/>
+  <xacro:property name="body_h" value="0.24"/>
+  <xacro:property name="wheel_r" value="0.075"/>
+  <xacro:property name="wheel_w" value="0.04"/>
+  <xacro:property name="wheel_sep" value="0.44"/>
+  <xacro:property name="caster_r" value="0.035"/>
+
+  <xacro:macro name="cyl_inertia" params="m r h">
+    <inertia ixx="${m*(3*r*r+h*h)/12}" iyy="${m*(3*r*r+h*h)/12}" izz="${m*r*r/2}" ixy="0" ixz="0" iyz="0"/>
+  </xacro:macro>
+
+  <link name="${p}base_footprint"/>
+  <link name="${p}base_link">
+    <visual><origin xyz="0 0 ${wheel_r + body_h/2 - 0.03}"/>
+      <geometry><cylinder radius="${body_r}" length="${body_h}"/></geometry>
+      <material name="body"><color rgba="0.95 0.55 0.1 1"/></material></visual>
+    <collision><origin xyz="0 0 ${wheel_r + body_h/2 - 0.03}"/>
+      <geometry><cylinder radius="${body_r}" length="${body_h}"/></geometry></collision>
+    <inertial><origin xyz="0 0 0.15"/><mass value="35"/><xacro:cyl_inertia m="35" r="${body_r}" h="${body_h}"/></inertial>
+  </link>
+  <joint name="${p}base_joint" type="fixed">
+    <parent link="${p}base_footprint"/><child link="${p}base_link"/><origin xyz="0 0 0"/></joint>
+
+  <xacro:macro name="wheel" params="side y">
+    <link name="${p}${side}_wheel">
+      <visual><origin rpy="${pi/2} 0 0"/><geometry><cylinder radius="${wheel_r}" length="${wheel_w}"/></geometry>
+        <material name="tyre"><color rgba="0.1 0.1 0.1 1"/></material></visual>
+      <collision><origin rpy="${pi/2} 0 0"/><geometry><cylinder radius="${wheel_r}" length="${wheel_w}"/></geometry></collision>
+      <inertial><mass value="1.0"/><xacro:cyl_inertia m="1.0" r="${wheel_r}" h="${wheel_w}"/></inertial>
+    </link>
+    <joint name="${p}${side}_wheel_joint" type="continuous">
+      <parent link="${p}base_link"/><child link="${p}${side}_wheel"/>
+      <origin xyz="0 ${y} ${wheel_r}"/><axis xyz="0 1 0"/>
+      <dynamics damping="0.05" friction="0.02"/>
+    </joint>
+    <gazebo reference="${p}${side}_wheel"><mu1>1.0</mu1><mu2>1.0</mu2><kp>1e6</kp><kd>100</kd></gazebo>
+  </xacro:macro>
+  <xacro:wheel side="left" y="${wheel_sep/2}"/>
+  <xacro:wheel side="right" y="${-wheel_sep/2}"/>
+
+  <xacro:macro name="caster" params="name x">
+    <link name="${p}${name}_caster">
+      <collision><geometry><sphere radius="${caster_r}"/></geometry></collision>
+      <visual><geometry><sphere radius="${caster_r}"/></geometry></visual>
+      <inertial><mass value="0.2"/><inertia ixx="1e-4" iyy="1e-4" izz="1e-4" ixy="0" ixz="0" iyz="0"/></inertial>
+    </link>
+    <joint name="${p}${name}_caster_joint" type="fixed">
+      <parent link="${p}base_link"/><child link="${p}${name}_caster"/><origin xyz="${x} 0 ${caster_r}"/></joint>
+    <gazebo reference="${p}${name}_caster"><mu1>0.0</mu1><mu2>0.0</mu2></gazebo>
+  </xacro:macro>
+  <xacro:caster name="front" x="0.22"/>
+  <xacro:caster name="rear" x="-0.22"/>
+
+  <!-- 2D lidar in a slot in the body: its plane cuts other robots' bodies, so robots see each other -->
+  <link name="${p}lidar_link">
+    <visual><geometry><cylinder radius="0.04" length="0.04"/></geometry>
+      <material name="lidar"><color rgba="0.15 0.15 0.15 1"/></material></visual>
+    <inertial><mass value="0.2"/><inertia ixx="1e-4" iyy="1e-4" izz="1e-4" ixy="0" ixz="0" iyz="0"/></inertial>
+  </link>
+  <joint name="${p}lidar_joint" type="fixed">
+    <parent link="${p}base_link"/><child link="${p}lidar_link"/><origin xyz="0 0 0.20"/></joint>
+  <gazebo reference="${p}lidar_link">
+    <sensor name="lidar" type="gpu_lidar">
+      <topic>$(arg namespace)/scan</topic>
+      <gz_frame_id>${p}lidar_link</gz_frame_id>
+      <update_rate>10</update_rate>
+      <lidar><scan><horizontal><samples>360</samples><resolution>1</resolution>
+        <min_angle>-3.14159</min_angle><max_angle>3.14159</max_angle></horizontal></scan>
+        <range><min>0.35</min><max>12.0</max><resolution>0.01</resolution></range>
+        <noise><type>gaussian</type><mean>0.0</mean><stddev>0.01</stddev></noise></lidar>
+      <always_on>1</always_on><visualize>false</visualize>
+    </sensor>
+  </gazebo>
+
+  <link name="${p}imu_link">
+    <inertial><mass value="0.05"/><inertia ixx="1e-5" iyy="1e-5" izz="1e-5" ixy="0" ixz="0" iyz="0"/></inertial>
+  </link>
+  <joint name="${p}imu_joint" type="fixed">
+    <parent link="${p}base_link"/><child link="${p}imu_link"/><origin xyz="0 0 0.10"/></joint>
+  <gazebo reference="${p}imu_link">
+    <sensor name="imu" type="imu">
+      <topic>$(arg namespace)/imu</topic>
+      <gz_frame_id>${p}imu_link</gz_frame_id>
+      <update_rate>50</update_rate><always_on>1</always_on>
+      <imu>
+        <angular_velocity><z><noise type="gaussian"><mean>0</mean><stddev>0.002</stddev></noise></z></angular_velocity>
+        <linear_acceleration><x><noise type="gaussian"><mean>0</mean><stddev>0.02</stddev></noise></x>
+          <y><noise type="gaussian"><mean>0</mean><stddev>0.02</stddev></noise></y></linear_acceleration>
+      </imu>
+    </sensor>
+  </gazebo>
+
+  <!-- charging contacts at the front: the robot docks nose-first onto a charger -->
+  <link name="${p}charging_contacts">
+    <visual><origin xyz="0 0 0"/><geometry><box size="0.04 0.16 0.04"/></geometry>
+      <material name="copper"><color rgba="0.8 0.5 0.2 1"/></material></visual>
+    <inertial><mass value="0.05"/><inertia ixx="1e-5" iyy="1e-5" izz="1e-5" ixy="0" ixz="0" iyz="0"/></inertial>
+  </link>
+  <joint name="${p}contacts_joint" type="fixed">
+    <parent link="${p}base_link"/><child link="${p}charging_contacts"/><origin xyz="${body_r} 0 0.12"/></joint>
+
+  <ros2_control name="${p}drive" type="system">
+    <hardware><plugin>gz_ros2_control/GazeboSimSystem</plugin></hardware>
+    <joint name="${p}left_wheel_joint">
+      <command_interface name="velocity"><param name="min">-12</param><param name="max">12</param></command_interface>
+      <state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="${p}right_wheel_joint">
+      <command_interface name="velocity"><param name="min">-12</param><param name="max">12</param></command_interface>
+      <state_interface name="position"/><state_interface name="velocity"/></joint>
+  </ros2_control>
+
+  <gazebo>
+    <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+      <parameters>$(arg controllers)</parameters>
+      <ros><namespace>$(arg namespace)</namespace></ros>
+    </plugin>
+    <!-- ground truth, for the BMS emulator's charger contact and for evaluation only:
+         the robot software never reads it (it localizes with AMCL like a real robot) -->
+    <plugin filename="gz-sim-odometry-publisher-system" name="gz::sim::systems::OdometryPublisher">
+      <odom_frame>world</odom_frame>
+      <robot_base_frame>${p}ground_truth</robot_base_frame>
+      <odom_topic>$(arg namespace)/ground_truth</odom_topic>
+      <odom_publish_frequency>20</odom_publish_frequency>
+      <dimensions>2</dimensions>
+    </plugin>
+  </gazebo>
+</robot>

@@ -1,0 +1,9 @@
+scripts/gazebo_experiment.py 2 5 (integrated branch, 2026-11-29). 2 runs per policy, unseeded: indicative, not significant.
+6 robots, Gazebo + ros2_control + EKF + AMCL + Nav2 + docking, headless; 120 s warm-up, 5.0 min measured, 2 runs per policy; drain_spike_prob=0.05,drain_spike_size=0.5
+policy     run  jobs handoffs dead battery %
+gaussian     1    24        4    0      48.1
+gaussian     2    16       20    0      69.5
+gaussian   avg  20.0     12.0  0.0
+conformal    1    22        2    0      53.8
+conformal    2    26        0    0      59.4
+conformal  avg  24.0      1.0  0.0

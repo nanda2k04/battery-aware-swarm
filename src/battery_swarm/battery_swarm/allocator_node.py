@@ -1,4 +1,5 @@
 import math
+import os
 import random
 import time
 
@@ -30,6 +31,14 @@ class AllocatorNode(Node):
         self.declare_parameter('auto_gen', True)
         self.declare_parameter('auto_gen_rate', 0.65)  # tasks per simulated second (warehouse: ~85 % of fleet capacity)
         self.alloc = Allocator(load_config(self))
+        # Optional state file: tasks, learned drains and residuals survive an allocator restart.
+        self.declare_parameter('state_file', '')
+        self.state_file = self.get_parameter('state_file').value
+        if self.state_file and os.path.exists(self.state_file):
+            self.alloc.load(self.state_file)
+            self.get_logger().info(f'restored {len(self.alloc.tasks)} tasks from {self.state_file}')
+        if self.state_file:
+            self.create_timer(5.0, self._save_state)
         self.last_seen = {}    # robot -> wall time of its last broadcast
         self.auto_gen = bool(self.get_parameter('auto_gen').value)
         self.auto_rate = float(self.get_parameter('auto_gen_rate').value)
@@ -83,7 +92,7 @@ class AllocatorNode(Node):
 
     def _on_released(self, m: TaskReleased):
         at = (m.x, m.y) if m.set_down else None
-        t = self.alloc.on_released(m.robot_id, m.task_id, m.battery, at)
+        t = self.alloc.on_released(m.robot_id, m.task_id, m.battery, at, m.reason)
         if t is None:
             return                       # no longer its task: already re-auctioned
         label = kind_of(t.kind).label
@@ -148,6 +157,12 @@ class AllocatorNode(Node):
                 dy=float(a.task.dy or 0.0), work_time=float(a.task.work_time)))
         for kind, rid, tid, text in events:
             self._event(kind, rid, tid, text)
+
+    def _save_state(self):
+        try:
+            self.alloc.save(self.state_file)
+        except OSError as e:                 # full disk etc.: keep running, say so
+            self.get_logger().warning(f'could not save state to {self.state_file}: {e}')
 
     def _publish_state(self):
         robots = list(self.alloc.robots.values())

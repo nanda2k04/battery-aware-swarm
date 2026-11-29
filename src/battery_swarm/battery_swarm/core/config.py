@@ -31,6 +31,16 @@ class SwarmConfig:
     drain_noise: float = 0.1          # per-mission random drain change (std-dev, x1.0): payload/terrain
     risk_epsilon: float = 0.01        # allocator: accepted chance a mission ends below safety_floor;
                                       # 0 = legacy fixed `reserve` rule instead
+    risk_method: float = 0.0          # how the chance rule sizes the margin: 0 Gaussian with the assumed
+                                      # noise (default), 1 conformal quantile of observed drain residuals
+                                      # (distribution-free), 2 Gaussian fitted to those residuals
+    conformal_window: float = 500.0   # most recent fleet-wide residuals kept (never fewer than 1/eps)
+    # Simulator stress tests (all off by default; the robots' hidden drain, unknown to the allocator):
+    drain_spike_prob: float = 0.0     # chance a mission's drain is spiked (heavy tail: slippery floor, pallet)
+    drain_spike_size: float = 0.5     # ... by this much: x(1 + size)
+    drain_aging: float = 0.0          # battery wear: each accepted mission makes the drain x(1 + aging)
+    drain_common_amp: float = 0.0     # fleet-wide factor 1 + amp*sin(2 pi t / period), same for every
+    drain_common_period: float = 300.0  # robot at time t (correlated drain, e.g. a hot spell)
     dock_allowance: float = 100.0     # chance rule: map units of manoeuvring budgeted to get
                                       # into a bay past robots parked at a busy base
     learn_drain: float = 1.0          # 1: learn each robot's drain online and use it in the risk gate

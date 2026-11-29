@@ -11,6 +11,7 @@ from swarm_interfaces.msg import (
     BatteryOverride, RobotState, TaskCompleted, TaskReleased)
 
 TIMEOUT = 90.0
+MIN_ROBOTS = int(sys.argv[1]) if len(sys.argv) > 1 else 15   # e.g. 6 for the Gazebo world
 
 
 class Smoke(Node):
@@ -29,7 +30,7 @@ class Smoke(Node):
     def _state(self, m):
         self.robots[m.id] = m
         if self.victim is None and m.state == 'EXECUTING' and m.current_task_id > 0 \
-                and len(self.robots) >= 15:
+                and len(self.robots) >= MIN_ROBOTS:
             self.victim, self.task = m.id, m.current_task_id
             self.get_logger().info(f'victim: robot {m.id} on task {m.current_task_id}')
             self.pub.publish(BatteryOverride(robot_id=m.id, battery=8.0))

@@ -51,6 +51,32 @@ docs/                           ALL documentation lives here
 Dockerfile, docker-compose.yml, docker/entrypoint.sh
 ```
 
+## Integrated branch (conformal gate + real-robot Gazebo stack)
+
+Read `docs/ARCHITECTURE.md` first. In short:
+- **`core/`:** adds the conformal gate (`risk_method` 1, Gaussian-fit 2; censored residuals from
+  low-battery give-backs), drain stress tests (`drain_spike_*`, `drain_aging`, `drain_common_*`),
+  external mode (`RobotModel.external`: `nav_goal`, `nav_succeeded/failed/feedback`, `sync_pose`;
+  no internal spend/charge), `Allocator.save/load`, and pruning beyond `MAX_TASKS`.
+- **`battery_swarm/`:** `frames.py` (layout ↔ map calibration, docks `bay_<k>`) and `nav2_backend.py`
+  (`robot_node` `backend:=nav2`: TF pose, `BatteryState`, `NavigateThroughPoses` along the layout
+  route, `DockRobot`/`UndockRobot`).
+- **`src/battery_swarm_gazebo/`:** simulation only. `world.py` generates the world, map, docks,
+  controller/EKF/Nav2 params and bridge; `amr.urdf.xacro`; `bms.py`; `dock_detector.py`; `sim.launch.py`.
+- **Gotchas found while bringing it up:**
+  - Fast DDS dropped lifecycle replies, so use Cyclone with `MaxAutoParticipantIndex` raised (the launch sets both).
+  - Jazzy `diff_drive_controller` prefixes frames with its namespace: `tf_frame_prefix_enable: false`.
+  - The docking executable is `opennav_docking`.
+  - A stop-circle collision monitor freezes a robot parked nose-in at a charger, so it uses `FootprintApproach`.
+  - AMCL is too coarse for charging contacts, so docking uses `detected_dock_pose`.
+  - Use one TF tree per robot.
+  - 8 ms physics keeps `/clock` cheap for the Python nodes.
+  - The spawner may log "Failed to activate" when the controller is already active; that's harmless.
+- **Checks:**
+  - `python3 scripts/smoke_test.py 6` against the Gazebo fleet: PASS
+  - `scripts/gazebo_experiment.py`: Gaussian vs conformal with spikes
+  - `scripts/risk_calibration.py`: the warehouse fair test, `docs/results/calibration_conformal.txt`
+
 ## Commands
 
 ```bash

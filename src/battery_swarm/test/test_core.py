@@ -970,3 +970,212 @@ def test_robot_that_cannot_move_gives_up_on_the_way_ahead():
     for _ in range(900):
         r.step(0.1, wall)
     assert r.workload == 1                                               # took another aisle
+
+
+# --- conformal risk gate (ported) and drain stress models -------------------------
+
+def _fill_residuals(a, values):
+    for v in values:
+        a.residuals.append(v)
+
+
+def test_conformal_multiplier_is_the_conformal_quantile_of_residuals():
+    a = Allocator(SwarmConfig(risk_method=1.0, risk_epsilon=0.01, learn_drain=0.0))
+    _fill_residuals(a, [1.0 + i / 1000 for i in range(199)])
+    k = math.ceil((199 + 1) * (1 - 0.01))
+    assert abs(a.gate_multiplier(1) - a.energy.drain_mean * (1.0 + (k - 1) / 1000)) < 1e-9
+
+
+def test_conformal_falls_back_to_gaussian_until_it_has_enough_residuals():
+    a = Allocator(SwarmConfig(risk_method=1.0, risk_epsilon=0.01))
+    _fill_residuals(a, [1.0] * 98)
+    assert a.gate_multiplier(1) is None
+    a.residuals.append(1.0)
+    assert a.gate_multiplier(1) is not None
+
+
+def test_default_gaussian_gate_ignores_residuals():
+    a = Allocator(SwarmConfig())
+    _fill_residuals(a, [1.0] * 500)
+    assert a.gate_multiplier(1) is None
+
+
+def test_conformal_window_is_big_enough_for_small_epsilon():
+    assert Allocator(SwarmConfig(risk_method=1.0, risk_epsilon=0.001)).residuals.maxlen >= 1000
+
+
+def test_learning_records_an_out_of_sample_residual():
+    a = _learning_run(1.15, missions=3)
+    assert len(a.residuals) == 3 and all(0.5 < r < 2.0 for r in a.residuals)
+
+
+def test_low_battery_give_back_is_kept_as_a_censored_residual():
+    a = Allocator(SwarmConfig(risk_method=1.0))
+    r = RobotModel(1, *W.bays[-1], CFG)
+    a.update_robot(r.view())
+    t = a.add_task(800, 80, 3, 3.0, kind=PICK)
+    a.plan()
+    r.assign(spec_of(t)); r.step(0.1)
+    a.update_robot(r.view())                                   # mission starts
+    a.on_released(1, t.id, 30.0, reason='low_battery')
+    assert len(a.residuals) == 1 and a.residuals[0] > 1.0      # at least what the gate allowed
+
+
+def _violation_rate(method, rng, train=2000, test=20000, p=0.05, size=0.5, eps=0.01):
+    def draw():
+        f = max(0.5, rng.gauss(1.0, 0.1))
+        return f * (1 + size) if rng.random() < p else f
+    a = Allocator(SwarmConfig(risk_method=method, risk_epsilon=eps, learn_drain=0.0,
+                              drain_variance=0.0, drain_noise=0.1, conformal_window=train))
+    _fill_residuals(a, [draw() for _ in range(train)])
+    m = a.gate_multiplier(1)
+    if m is None:
+        m = a.energy.drain_mean + a.energy.z * a.energy.drain_sd
+    return sum(draw() > m for _ in range(test)) / test
+
+
+def test_conformal_keeps_its_promise_under_rare_spikes_and_gaussian_does_not():
+    rng = random.Random(7)
+    assert _violation_rate(1.0, rng) <= 0.015
+    assert _violation_rate(2.0, rng) > 0.025
+    assert _violation_rate(0.0, rng) > 0.025
+
+
+def test_drain_spike_scales_the_hidden_mission_drain_and_never_compounds():
+    r = RobotModel(1, *W.bays[-1], SwarmConfig(drain_noise=0.0, drain_spike_prob=1.0, drain_spike_size=0.5))
+    for tid in (1, 2, 3):
+        assert r.assign(TaskSpec(tid, 800, 80, 2.0, 1, PICK)) == []
+        r.task, r.state = None, 'IDLE'
+    assert abs(r.mission_drain - 1.5) < 1e-9
+
+
+def test_stress_models_are_off_by_default_and_keep_the_random_stream():
+    a = RobotModel(1, *W.bays[-1], SwarmConfig())
+    b = RobotModel(1, *W.bays[-1], SwarmConfig(drain_spike_prob=0.0, drain_aging=0.0, drain_common_amp=0.0))
+    a.assign(TaskSpec(1, 800, 80, 2.0, 1, PICK)); b.assign(TaskSpec(1, 800, 80, 2.0, 1, PICK))
+    assert a.mission_drain == b.mission_drain and a.drain_factor == b.drain_factor
+
+
+def test_battery_aging_and_fleet_wide_drain_factor():
+    cfg = SwarmConfig(drain_noise=0.0, drain_aging=0.01, drain_common_amp=0.2, drain_common_period=40.0)
+    r = RobotModel(1, *W.bays[-1], cfg, drain_factor=1.0)
+    for _ in range(100):
+        r.step(0.1)                                             # 10 s: a quarter period, the peak
+    r.assign(TaskSpec(1, 800, 80, 2.0, 1, PICK))
+    assert abs(r.drain_factor - 1.01) < 1e-9 and abs(r.mission_drain - 1.2) < 1e-6
+
+
+# --- engineering: launch overrides, task pruning, allocator state file (ported) ----
+
+def test_launch_overrides_parse_known_fields_and_reject_typos():
+    from battery_swarm.ros_params import parse_overrides
+    assert parse_overrides('risk_method=1, drain_spike_prob=0.05') == {'risk_method': 1.0, 'drain_spike_prob': 0.05}
+    assert parse_overrides('') == {}
+    try:
+        parse_overrides('risk_methd=1')
+        assert False, 'typo accepted'
+    except ValueError:
+        pass
+
+
+def test_finished_tasks_are_pruned_so_memory_stays_bounded():
+    a = Allocator(CFG)
+    for _ in range(6000):
+        a.add_task(800, 80, 1, 2.0).status = COMPLETED
+    open_task = a.add_task(800, 80, 1, 2.0)
+    a.plan()
+    assert len(a.tasks) <= 5001 and open_task.id in a.tasks
+
+
+def test_allocator_state_round_trips_through_a_file(tmp_path):
+    a = _learning_run(1.3, missions=4)
+    t = a.add_task(400, 560, 2, 3.0, kind=TRANSPORT, drop=(800, 560))
+    path = str(tmp_path / 'alloc.json')
+    a.save(path)
+    b = Allocator(SwarmConfig(drain_noise=0.0))
+    b.load(path)
+    assert b.tasks[t.id].drop == (800, 560) and b.tasks[t.id].kind == TRANSPORT
+    assert abs(b.belief(1).mean - a.belief(1).mean) < 1e-12 and b.belief(1).n == a.belief(1).n
+    assert list(b.residuals) == list(a.residuals)
+    assert b.add_task(810, 80, 1, 1.0).id == t.id + 1
+
+
+# --- external navigation + energy (real robot or Gazebo: Nav2 drives, the BMS reports) ----
+
+def _ext_robot(x=None, y=None):
+    x, y = (x, y) if x is not None else W.bays[-1]
+    r = RobotModel(1, x, y, SwarmConfig(drain_noise=0.0), drain_factor=1.0)
+    r.external = True
+    return r
+
+
+def test_external_robot_requests_a_route_goal_and_moves_nothing_itself():
+    r = _ext_robot()
+    x0, y0, b0 = r.x, r.y, r.battery
+    assert r.assign(TaskSpec(1, 800, 80, 2.0, 1, PICK)) == []
+    r.step(0.1)
+    assert r.nav_goal == ((800, 80), False) and (r.x, r.y) == (x0, y0) and r.battery == b0
+
+
+def test_external_robot_arrives_only_when_navigation_reports_success():
+    r = _ext_robot()
+    r.assign(TaskSpec(1, 800, 80, 2.0, 1, PICK))
+    r.step(0.1)
+    r.sync_pose(799.5, 80.5)
+    r.step(0.1)
+    assert r.state == EXECUTING
+    r.nav_succeeded((800, 80))
+    r.step(0.1)
+    assert r.state == WORKING and r.nav_goal is None
+
+
+def test_external_robot_takes_its_battery_from_the_bms_only():
+    r = _ext_robot()
+    r.assign(TaskSpec(1, 800, 80, 5.0, 1, PICK))
+    r.step(0.1); r.nav_succeeded((800, 80)); r.step(0.1)       # working now
+    b = r.battery
+    for _ in range(10):
+        r.step(0.1)
+    assert r.battery == b                                       # no internal spending
+    r.set_battery(61.0)
+    assert r.battery == 61.0
+
+
+def test_external_robot_asks_to_dock_at_a_charger_bay():
+    r = _ext_robot(800, 80)
+    r.set_battery(20.0)
+    for _ in range(3):
+        r.step(0.1)
+    goal, dock = r.nav_goal
+    assert r.state == RETURNING and dock and goal in W.bays
+
+
+def test_failed_docking_makes_a_returning_robot_try_another_bay():
+    r = _ext_robot(800, 80)
+    r.set_battery(20.0)
+    for _ in range(3):
+        r.step(0.1)
+    first = r.nav_goal[0]
+    assert r.nav_failed(first) == []
+    r.step(0.1)
+    assert r.nav_goal is not None and r.nav_goal[0] != first
+
+
+def test_unreachable_task_is_given_back_after_repeated_navigation_failures():
+    r = _ext_robot()
+    r.assign(TaskSpec(4, 800, 80, 2.0, 1, PICK))
+    r.step(0.1)
+    goal = r.nav_goal[0]
+    assert r.nav_failed(goal) == [] and r.nav_failed(goal) == []
+    assert r.nav_failed(goal) == [('released', 4, 'unreachable', None)] and r.state == IDLE
+
+
+def test_nav2_remaining_path_feeds_the_abort_check():
+    r = _ext_robot()
+    r.set_battery(40.0)
+    r.assign(TaskSpec(5, 800, 80, 0.5, 1, PICK))
+    r.step(0.1)
+    assert r.state == EXECUTING
+    r.nav_feedback(r.nav_goal[0], 3000.0)                       # a huge detour
+    ev = r.step(0.1)
+    assert ev and ev[0][:3] == ('released', 5, 'low_battery')

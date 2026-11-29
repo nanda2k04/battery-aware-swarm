@@ -31,21 +31,24 @@ class EnergyModel:
         return self.z is not None
 
     def planned_need(self, nominal: float, drain_mean: Optional[float] = None,
-                     drain_sd: Optional[float] = None) -> float:
+                     drain_sd: Optional[float] = None, mult: Optional[float] = None) -> float:
         """Battery to set aside for a mission whose nominal cost is `nominal`:
         expected use plus z standard deviations (so the margin grows with the
         mission), plus the docking allowance for congestion at the chargers."""
-        mu = self.drain_mean if drain_mean is None else drain_mean
-        sd = self.drain_sd if drain_sd is None else drain_sd
-        return (nominal + self.travel(self.cfg.dock_allowance)) * (mu + self.z * sd)
+        if mult is None:                         # `mult`: a given (1 - eps) multiplier (conformal)
+            mu = self.drain_mean if drain_mean is None else drain_mean
+            sd = self.drain_sd if drain_sd is None else drain_sd
+            mult = mu + self.z * sd
+        return (nominal + self.travel(self.cfg.dock_allowance)) * mult
 
     def affordable(self, battery: float, nominal: float,
-                   drain_mean: Optional[float] = None, drain_sd: Optional[float] = None) -> bool:
+                   drain_mean: Optional[float] = None, drain_sd: Optional[float] = None,
+                   mult: Optional[float] = None) -> bool:
         """Allocator gate. Fixed rule: keep `reserve` % after the nominal cost.
         Chance rule: P(battery after the mission < safety_floor) <= risk_epsilon."""
         if not self.chance_constrained:
             return battery - nominal >= self.cfg.reserve
-        return battery - self.planned_need(nominal, drain_mean, drain_sd) >= self.cfg.safety_floor
+        return battery - self.planned_need(nominal, drain_mean, drain_sd, mult) >= self.cfg.safety_floor
 
     def travel(self, dist: float) -> float:
         return dist * self.cfg.energy_per_unit

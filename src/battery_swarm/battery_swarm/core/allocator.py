@@ -10,9 +10,13 @@ uncertainty about the robot's real drain -- so the margin grows with the
 mission. With `risk_epsilon = 0` the legacy rule applies: keep `cfg.reserve` %.
 Otherwise the task goes to whichever robot can afford it (or waits).
 """
-from dataclasses import dataclass, field
+from collections import deque
+from dataclasses import asdict, dataclass, field
+import json
 import math
-from typing import Dict, List, Optional, Tuple
+import os
+import statistics
+from typing import Deque, Dict, List, Optional, Tuple
 
 from .config import SwarmConfig
 from .energy import EnergyModel
@@ -30,6 +34,7 @@ INFEASIBLE = 'Infeasible'
 # A task we gave a robot that its broadcasts haven't listed for this many seconds is lost
 # -- the message or the robot's report of it -- and is auctioned again.
 LOST_AFTER = 3.0
+MAX_TASKS = 5000         # finished tasks kept for the record (the oldest are pruned beyond this)
 
 # (kind, robot_id, task_id, text)
 AllocEvent = Tuple[str, int, int, str]
@@ -102,6 +107,11 @@ class Allocator:
         self.relay_count = 0             # transports split into relay legs
         # robot -> {task: [missing from its broadcasts since, has it ever been listed]}
         self._given: Dict[int, Dict[int, list]] = {}
+        # Conformal gate: fleet-wide out-of-sample drain residuals (observed ratio / that robot's
+        # expected drain before learning from it). The window never drops below 1/eps samples.
+        need = math.ceil(1.0 / cfg.risk_epsilon) if cfg.risk_epsilon > 0 else 1
+        self.residuals: Deque[float] = deque(maxlen=max(1, int(cfg.conformal_window), need))
+        self._q: Optional[Tuple[int, Optional[float]]] = None   # (len, residual quantile) cache
 
     # -- inputs ---------------------------------------------------------
 
@@ -220,8 +230,80 @@ class Allocator:
         if nominal < 2.0 or used <= 0:           # too small to learn from (or it charged)
             return
         b = self.belief(robot_id)
+        self._residual((used / nominal) / self._mean_for(robot_id))   # before we learn from it
         noise = (self.cfg.drain_noise * b.mean) ** 2 + 1e-4
         b.observe(used / nominal, noise)
+
+    def _residual(self, value: float) -> None:
+        self.residuals.append(value)
+        self._q = None
+
+    def _censored(self, robot_id: int, t: TaskRecord) -> None:
+        """A mission given back for low battery never shows its full drain, and it is the
+        expensive kind: leaving it out would make the gate look safer than it is. Its drain
+        was at least what the battery could still cover at admission, so keep that bound."""
+        start = self._mission_start.pop(robot_id, None)
+        if start is None or start[0] != t.id:
+            return
+        _, b0, x0, y0 = start
+        e = self.energy
+        need = e.mission_energy(x0, y0, t.x, t.y, t.work_cost, t.drop) + e.travel(self.cfg.dock_allowance)
+        if need > 0 and b0 > self.cfg.safety_floor:
+            self._residual((b0 - self.cfg.safety_floor) / need / self._mean_for(robot_id))
+
+    def _mean_for(self, robot_id: int) -> float:
+        """The drain mean the gate uses for this robot (learned, or the fleet prior)."""
+        mu, _ = self.drain_estimate(robot_id)
+        return self.energy.drain_mean if mu is None else mu
+
+    def gate_multiplier(self, robot_id: int) -> Optional[float]:
+        """(1 - eps) drain multiplier from the residuals, or None for the Gaussian rule.
+        Method 1 (conformal): robot mean x the ceil((n+1)(1-eps))-th smallest residual, valid
+        for any residual distribution if residuals are exchangeable; None until there are
+        enough. Method 2: robot mean x (mean + z*sd) of the residuals."""
+        method, eps, n = self.cfg.risk_method, self.cfg.risk_epsilon, len(self.residuals)
+        if method <= 0 or self.energy.z is None:
+            return None
+        if self._q is None or self._q[0] != n:
+            q = None
+            if method < 1.5:
+                k = math.ceil((n + 1) * (1.0 - eps))
+                if k <= n:
+                    q = sorted(self.residuals)[k - 1]
+            elif n >= 30:
+                q = statistics.fmean(self.residuals) + self.energy.z * statistics.pstdev(self.residuals)
+            self._q = (n, q)
+        q = self._q[1]
+        return None if q is None else self._mean_for(robot_id) * q
+
+    # -- state file (survive an allocator restart) ----------------------------
+
+    def save(self, path: str) -> None:
+        """Tasks, learned drains, conformal residuals and counters as JSON. Written to a temp
+        file and renamed, so a crash mid-write never leaves a broken state file."""
+        data = dict(next_id=self._next_id, jobs_completed=self.jobs_completed,
+                    handoff_count=self.handoff_count, relay_count=self.relay_count,
+                    tasks=[asdict(t) for t in self.tasks.values()],
+                    beliefs={rid: asdict(b) for rid, b in self.beliefs.items()},
+                    residuals=list(self.residuals))
+        tmp = path + '.tmp'
+        with open(tmp, 'w') as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+
+    def load(self, path: str) -> None:
+        """Restore a saved state. Tasks that were with a robot come back as they were; the
+        allocator re-auctions any that no robot reports (lost-assignment check)."""
+        with open(path) as f:
+            data = json.load(f)
+        self._next_id = data['next_id']
+        self.jobs_completed, self.handoff_count = data['jobs_completed'], data['handoff_count']
+        self.relay_count = data['relay_count']
+        self.tasks = {d['id']: TaskRecord(**{**d, 'refused': {int(k): v for k, v in d['refused'].items()}})
+                      for d in data['tasks']}
+        self.beliefs = {int(k): DrainBelief(**v) for k, v in data['beliefs'].items()}
+        for v in data.get('residuals', []):
+            self._residual(v)
 
     # -- planned relays --------------------------------------------------
 
@@ -272,7 +354,7 @@ class Allocator:
         self.relay_count += 1
 
     def on_released(self, robot_id: int, task_id: int, battery: Optional[float] = None,
-                    at: Optional[Point] = None) -> Optional[TaskRecord]:
+                    at: Optional[Point] = None, reason: str = '') -> Optional[TaskRecord]:
         """A robot gave a task back. It returns to the pool as Pending, and that
         robot is not offered it again until it has charged up meaningfully.
         `at`: where the robot set a load down; the task now starts from there.
@@ -281,6 +363,8 @@ class Allocator:
         if t is None or t.assigned_to != robot_id or t.status == COMPLETED:
             return None
         r = self.robots.get(robot_id)
+        if reason in ('low_battery', 'battery_depleted'):
+            self._censored(robot_id, t)          # before the task moves (set-down)
         if at is not None:
             t.x, t.y = at
             t.relocated += 1
@@ -324,7 +408,7 @@ class Allocator:
                         * (1.0 - r.progress))
         need = self.energy.mission_energy(sx, sy, task.x, task.y, task.work_cost, task.drop)
         mu, sd = self.drain_estimate(r.id)
-        if not self.energy.affordable(r.battery, ahead + need, mu, sd):
+        if not self.energy.affordable(r.battery, ahead + need, mu, sd, self.gate_multiplier(r.id)):
             return None                          # too risky / expensive for this robot's battery
         cost = (lead + self.energy.dist(sx, sy, task.x, task.y)
                 + need * self.cfg.energy_weight + r.workload * self.cfg.workload_weight)
@@ -333,6 +417,10 @@ class Allocator:
     def plan(self) -> Tuple[List[Assignment], List[AllocEvent]]:
         assignments: List[Assignment] = []
         events: List[AllocEvent] = []
+        if len(self.tasks) > MAX_TASKS:          # long runs: forget the oldest finished tasks
+            old = [i for i, t in self.tasks.items() if t.status in (COMPLETED, INFEASIBLE)]
+            for i in old[:len(self.tasks) - MAX_TASKS]:
+                del self.tasks[i]
 
         idle = [r for r in self.robots.values() if r.state == IDLE and r.current_task_id == -1]
         busy = [] if self.cfg.queue_ahead <= 0 else [

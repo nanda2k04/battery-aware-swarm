@@ -36,6 +36,22 @@ into **planned relay legs**.
 | `docs/paper/`                               | IEEE-format paper (.tex + .pdf)                                                    |
 | `docs/results/`                             | Raw results of the policy comparison and risk calibration |
 
+## Run in Gazebo as real robots (native ROS 2 Jazzy, Ubuntu 24.04)
+
+6 robots, each with the stack a real AMR runs: `ros2_control` wheels, EKF, AMCL, Nav2 (planner,
+controller, collision monitor, docking) and a BMS, in a Gazebo warehouse generated from the layout.
+The robot agent is the same code that would run on hardware. Needs `ros-jazzy-navigation2`,
+`ros-jazzy-gz-ros2-control`, `ros-jazzy-robot-localization` and `ros-jazzy-rmw-cyclonedds-cpp`.
+
+```bash
+source /opt/ros/jazzy/setup.bash && colcon build && source install/setup.bash
+ros2 launch battery_swarm_gazebo sim.launch.py robots:=6 gui:=true
+```
+
+The dashboard is at http://localhost:8080. Add `swarm_params:='risk_method=1'` for the conformal risk
+gate (any `SwarmConfig` field works, for every node at once) and `state_file:=/tmp/alloc.json` so the
+allocator survives a restart. Architecture and measurements: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Run (Docker, works on macOS and Linux)
 
 This is all you need to run the project. Make sure Docker is running (Docker Desktop on macOS;

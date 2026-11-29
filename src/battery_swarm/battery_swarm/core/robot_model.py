@@ -43,6 +43,7 @@ STUCK_AHEAD = 30.0     # ... this far along our route ...
 STUCK_FORGET = 60.0    # ... for this long
 REACH_MARGIN = 3.0     # battery % to keep when judging whether a free bay can be reached
 YIELD_AFTER = 2.0      # an idle, charged robot gives up its bay to one waiting this long beside it
+NAV_GIVE_UP = 3        # external navigation: failures on a task point before giving the task back
 
 
 @dataclass
@@ -96,6 +97,17 @@ class RobotModel:
         # advance: drawn when a task is accepted, it lasts until the next assignment.
         self._rng = rng or random.Random(robot_id)
         self.mission_drain = 1.0
+        self._clock = 0.0                           # simulated time (fleet-wide drain factor)
+        # External mode (a real robot, or Gazebo standing in for one): navigation (Nav2) drives
+        # and the BMS reports the battery. _goto/_move only *request* `nav_goal` = (point, dock?);
+        # the agent reports back with sync_pose / set_battery / nav_succeeded / nav_failed /
+        # nav_feedback. Off by default: the built-in kinematic simulation.
+        self.external = False
+        self.nav_goal: Optional[Tuple[Point, bool]] = None
+        self._nav_last: Optional[Point] = None
+        self._nav_done: Optional[Point] = None
+        self._nav_fails = 0
+        self._nav_remaining: Optional[float] = None     # path length left to _nav_last (map units)
         self.battery = cfg.battery_max
         self.state = IDLE
         self.task: Optional[TaskSpec] = None
@@ -220,14 +232,24 @@ class RobotModel:
         self.phase = ''
         self._idle_time = 0.0
         self._eta0 = self.eta()
-        if self.cfg.drain_noise > 0:
-            self.mission_drain = max(0.5, self._rng.gauss(1.0, self.cfg.drain_noise))
+        # Hidden drain of this mission; nobody knows it in advance. A fresh factor every mission
+        # (no draw when noise is off, so the random stream is unchanged), then the stress tests.
+        c = self.cfg
+        self.mission_drain = max(0.5, self._rng.gauss(1.0, c.drain_noise)) if c.drain_noise > 0 else 1.0
+        if c.drain_spike_prob > 0 and self._rng.random() < c.drain_spike_prob:
+            self.mission_drain *= 1.0 + c.drain_spike_size
+        if c.drain_common_amp > 0:
+            self.mission_drain *= 1.0 + c.drain_common_amp * math.sin(2.0 * math.pi * self._clock / c.drain_common_period)
+        if c.drain_aging > 0:
+            self.drain_factor *= 1.0 + c.drain_aging
         return []
 
     def step(self, dt: float, neighbors: Sequence[Point] = (), dead: Sequence[Point] = ()) -> List[RobotEvent]:
         """Advance dt simulated seconds. `neighbors` are the (estimated) current
         positions of every other robot; they are avoided while moving. `dead` are those
         of them that are out of action: their aisles are closed."""
+        self._clock += dt
+        self.nav_goal = None                    # requested again below if we still want to go somewhere
         events: List[RobotEvent] = []
         self.vx = self.vy = 0.0
         parking = self.state == IDLE and not self._at_charger()
@@ -433,9 +455,57 @@ class RobotModel:
         return self.task.work_cost / (2.0 if self.task.drop else 1.0)
 
     def _charge(self, dt: float) -> None:
+        if self.external:
+            return                               # the charger charges; the BMS tells us how much
         self.battery = min(self.cfg.battery_max, self.battery + self.cfg.charge_rate * dt)
 
+    # -- external navigation (Nav2) and energy (BMS) ------------------------
+
+    def _request(self, goal: Point, dock: bool) -> bool:
+        """Ask the navigation stack to take us to `goal` (docking if it is a charger bay);
+        True once it has reported success for this very goal."""
+        goal = (goal[0], goal[1])
+        if goal != self._nav_last:               # a new goal: an old success doesn't count
+            self._nav_last, self._nav_done, self._nav_fails, self._nav_remaining = goal, None, 0, None
+        if self._nav_done == goal:
+            return True
+        self.nav_goal = (goal, dock)
+        return False
+
+    def sync_pose(self, x: float, y: float, vx: float = 0.0, vy: float = 0.0) -> None:
+        """Where localization says we are (map frame, map units)."""
+        self.x, self.y, self.vx, self.vy = x, y, vx, vy
+
+    def nav_succeeded(self, goal: Point) -> None:
+        self._nav_done = (goal[0], goal[1])
+
+    def nav_feedback(self, goal: Point, remaining: float) -> None:
+        """Path length still to drive to `goal` (map units), e.g. around a closed aisle:
+        the abort check uses it instead of the route estimate when it is longer."""
+        if (goal[0], goal[1]) == self._nav_last:
+            self._nav_remaining = remaining
+
+    def nav_failed(self, goal: Point) -> List[RobotEvent]:
+        """Navigation or docking gave up on `goal`. A robot heading for a charger avoids that
+        bay for a while and picks another; one on a task gives it back as unreachable after
+        NAV_GIVE_UP failures."""
+        events: List[RobotEvent] = []
+        if (goal[0], goal[1]) != self._nav_last:
+            return events                        # about an old goal
+        self._nav_fails += 1
+        if self.state in (RETURNING, IDLE) and self._nav_last == self._bay_target:
+            self._blocked[self._nav_last] = BAY_AVOID
+            self._bay_target, self._retarget, self._nav_fails = None, 0.0, 0
+        elif self.state in (EXECUTING, CARRYING) and self.task is not None \
+                and self._nav_fails >= NAV_GIVE_UP:
+            self._nav_fails = 0
+            self._release('unreachable', events)
+            self.state, self._idle_time = IDLE, 0.0
+        return events
+
     def _spend(self, nominal: float) -> None:
+        if self.external:
+            return                               # real energy use shows up in the BMS reading
         load = self.cfg.loaded_drain if self.state == CARRYING else 1.0
         self.battery = max(0.0, self.battery - nominal * self.drain_factor * self.mission_drain * load)
 
@@ -443,6 +513,8 @@ class RobotModel:
               exact: bool = False) -> bool:
         """Drive to (tx, ty) along the aisles. The route is recomputed from where we are every
         step, so being pushed aside by another robot never leaves us on a stale path."""
+        if self.external:
+            return self._request((tx, ty), exact)
         if self._arrived(tx, ty, neighbors, exact):
             return True
         wps = self.energy.layout.route((self.x, self.y), (tx, ty))
@@ -457,6 +529,8 @@ class RobotModel:
 
     def _move(self, tx: float, ty: float, dt: float, neighbors: Sequence[Point]) -> bool:
         """Straight to (tx, ty); True once there."""
+        if self.external:
+            return self._request((tx, ty), (tx, ty) in self.energy.layout.bays)
         if self._arrived(tx, ty, neighbors):
             return True
         self._drive(tx, ty, dt, neighbors, (tx, ty))
@@ -580,4 +654,8 @@ class RobotModel:
                              + e.return_energy(*end))
             else:
                 remaining = left + e.return_energy(*end)
+        if self.external and self._nav_remaining is not None and self.state in (EXECUTING, CARRYING):
+            leg_end = (t.x, t.y) if self.state == EXECUTING else end   # the leg being driven now
+            extra = max(0.0, self._nav_remaining - e.dist(self.x, self.y, *leg_end))
+            remaining += e.travel(extra) * (self.cfg.loaded_drain if self.state == CARRYING else 1.0)
         return remaining if with_return else remaining - e.return_energy(*end)

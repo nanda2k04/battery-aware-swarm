@@ -1,0 +1,28 @@
+Measured on the warehouse floor (integrated branch, 2026-11-29): scripts/risk_calibration.py 5
+mean p = exact violation probability averaged over admissions to idle robots; over = share with p > 1.1 eps
+warehouse floor, 18 robots, 500 s (100 s warm-up), saturated load, seeds=5
+profile    method       eps  admitted  mean p %  over %  bad end %  refused %  lost
+default    gauss       0.05       537    0.411%   2.05%      1.48%     20.11%   0.2
+default    gauss       0.01       511    0.102%   2.94%      0.88%      2.31%   0.4
+default    conformal   0.05       530    0.039%   0.00%      0.76%      1.23%   0.0
+default    conformal   0.01       594    0.005%   0.17%      0.41%      0.21%   0.2
+default    gauss-fit   0.05       519    0.122%   0.39%      1.00%      3.48%   0.6
+default    gauss-fit   0.01       557    0.003%   0.00%      0.52%      0.00%   0.0
+demanding  gauss       0.05       601    1.439%   7.82%      1.94%      2.43%   0.6
+demanding  gauss       0.01       570    0.368%   9.65%      2.20%      0.28%   1.2
+demanding  conformal   0.05       593    0.218%   0.17%      0.67%      0.13%   1.2
+demanding  conformal   0.01       699    0.043%   0.43%      0.49%      0.00%   0.6
+demanding  gauss-fit   0.05       586    0.085%   0.00%      0.79%      0.26%   0.6
+demanding  gauss-fit   0.01       698    0.041%   1.00%      0.42%      0.00%   0.0
+spiky      gauss       0.05       552    1.863%   8.51%      1.72%     12.06%   0.0
+spiky      gauss       0.01       538    1.400%  37.55%      0.86%      1.96%   0.0
+spiky      conformal   0.05       558    0.918%   0.54%      1.06%      0.21%   0.0
+spiky      conformal   0.01       720    0.104%   2.22%      0.20%      0.30%   0.0
+spiky      gauss-fit   0.05       556    1.155%   0.54%      1.00%      0.63%   0.0
+spiky      gauss-fit   0.01       581    0.710%  26.68%      0.68%      0.16%   0.0
+spiky-dem  gauss       0.05       559    4.692%  29.87%      2.98%      2.31%   1.6
+spiky-dem  gauss       0.01       598    3.127%  74.75%      0.95%      0.27%   1.0
+spiky-dem  conformal   0.05       708    1.428%   0.14%      0.67%      0.55%   0.0
+spiky-dem  conformal   0.01       630    0.483%  10.79%      0.22%      0.36%   1.4
+spiky-dem  gauss-fit   0.05       615    2.001%   2.11%      0.45%      0.26%   0.8
+spiky-dem  gauss-fit   0.01       709    0.977%  33.99%      0.12%      0.00%   1.2

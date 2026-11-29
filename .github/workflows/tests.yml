@@ -1,0 +1,18 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  core:
+    # The decision logic (core/) and the Gazebo file generator have no ROS imports,
+    # so the unit + headless-swarm tests run on a plain Python runner.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pytest pyyaml
+      - run: PYTHONPATH=src/battery_swarm python -m pytest src/battery_swarm/test -q

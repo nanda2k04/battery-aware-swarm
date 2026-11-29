@@ -55,6 +55,14 @@ class RobotNode(Node):
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Float64, '/sim_speed', self._on_speed, latched)
 
+        # Motion backend: 'kinematic' (built-in simulation) or 'nav2' (a real robot, or Gazebo
+        # standing in for one: Nav2 drives, AMCL localizes, the BMS reports the battery).
+        self.declare_parameter('backend', 'kinematic')
+        self.backend = None
+        if self.get_parameter('backend').value == 'nav2':
+            from .nav2_backend import Nav2Backend
+            self.backend = Nav2Backend(self, self.model, self.robot_id)
+            self._last_t = None
         self.create_timer(STEP_PERIOD, self._step)
         self.create_timer(STATE_PERIOD, self._publish_state)
         self.get_logger().info(
@@ -88,7 +96,7 @@ class RobotNode(Node):
         self._emit(self.model.assign(spec))
 
     def _on_battery(self, msg: BatteryOverride):
-        if msg.robot_id == self.robot_id:
+        if msg.robot_id == self.robot_id and self.backend is None:   # nav2: the BMS takes overrides
             self.model.set_battery(msg.battery)
             self.get_logger().info(f'battery forced to {msg.battery:.0f}%')
 
@@ -101,6 +109,15 @@ class RobotNode(Node):
         self.time_scale = clamp_speed(msg.data)
 
     def _step(self):
+        if self.backend is not None:
+            if not self.backend.localize():      # no pose or battery reading yet
+                return
+            now = self.get_clock().now().nanoseconds * 1e-9      # sim time in Gazebo
+            dt = STEP_PERIOD if self._last_t is None else min(0.5, max(0.0, now - self._last_t))
+            self._last_t = now
+            self._emit(self.model.step(dt, *self._neighbor_positions(0.0)))
+            self.backend.drive()
+            return
         # Simulated time advances time_scale x faster than wall time, in <=0.1s slices.
         sim_dt = STEP_PERIOD * self.time_scale
         slices = max(1, math.ceil(sim_dt / 0.1))
