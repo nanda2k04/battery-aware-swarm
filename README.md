@@ -29,6 +29,7 @@ into **planned relay legs**.
 | `scripts/compare_policies.py`               | Headless ablation (2 loads × 2 drain profiles, 95 % CIs)                          |
 | `scripts/risk_calibration.py`               | Checks whether the risk gate keeps its promise (bad ends vs ε)                   |
 | `CLAUDE.md`                                 | Briefing for Claude Code sessions (architecture, commands, gotchas)                |
+| `docs/overview/` | Short project overview (PDF): why, what it fixes, what is new, limits |
 | `docs/STUDY_GUIDE.md`                       | Detailed explanation of the design, maths, ROS interface and dashboard             |
 | `docs/REFERENCES.md`                        | The 7 papers the project builds on                                                 |
 | `docs/presentation/`                        | Presentation deck (23 slides, speaker notes) and the script that builds it         |

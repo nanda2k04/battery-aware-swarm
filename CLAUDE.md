@@ -45,6 +45,7 @@ docs/                           ALL documentation lives here
     STUDY_GUIDE.md              detailed explanation for studying/presenting (source of truth)
     REFERENCES.md               the 7 papers the project builds on (verified) + other sources
     presentation/               23-slide deck (.pptx, speaker notes) + build_deck.js that generates it
+    overview/                   5-page project overview for the team (.tex + .pdf): why, novelty, comparison
     paper/                      IEEE-format paper (.tex + .pdf), cites the same 7 papers
     results/                    raw outputs of compare_policies.py and risk_calibration.py
 Dockerfile, docker-compose.yml, docker/entrypoint.sh

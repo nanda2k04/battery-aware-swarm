@@ -1,0 +1,196 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[scaled=0.95]{helvet}
+\usepackage{courier}
+\renewcommand{\familydefault}{\sfdefault}
+\usepackage[margin=22mm]{geometry}
+\usepackage{amsmath,booktabs,xcolor,tikz,pgfplots,titlesec,tabularx,enumitem}
+\usetikzlibrary{arrows.meta,positioning}
+\pgfplotsset{compat=1.17}
+\definecolor{ink}{HTML}{1F4E79}\definecolor{warm}{HTML}{C05621}\definecolor{soft}{HTML}{EAF1F8}
+\titleformat{\section}{\Large\bfseries\color{ink}}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\bfseries}{\thesubsection}{0.6em}{}
+\setlength{\parindent}{0pt}\setlength{\parskip}{6pt}
+\setlist{itemsep=2pt,topsep=2pt,leftmargin=1.4em}
+\renewcommand{\arraystretch}{1.25}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\keybox}[1]{\par\medskip\noindent\colorbox{soft}{\parbox{\dimexpr\linewidth-2\fboxsep}{#1}}\par\medskip}
+\usepackage[hidelinks]{hyperref}
+\begin{document}
+
+{\LARGE\bfseries\color{ink} Battery-Aware Warehouse Robot Swarm}\\[4pt]
+{\large Project overview: why we built it, what it fixes, and what is new}\\[2pt]
+{\small\color{gray} For the project team. Numbers come from \texttt{docs/results/}, \texttt{CLAUDE.md} and short live runs on ROS 2 Humble.}
+
+\keybox{\textbf{In short.} 18 simulated robots share the work of a warehouse. Before a robot gets a task, the
+system estimates whether it can drive there, do the work \emph{and still reach a charger}, and only says yes
+if the modelled chance of running low is at most 1\,\%. If things go wrong anyway, the task is handed to
+another robot and everyone else keeps working. Under heavy drain, this risk check alone cuts handed-back
+tasks from 186 to 3 per run and finishes 29\,\% more jobs than the usual ``keep 20\,\% spare'' rule.}
+
+\section{Why this project}
+A warehouse robot that stops in an aisle does more damage than one missing robot: its task is lost, the aisle
+is blocked and the robots behind it are stuck. The obvious protection is a fixed reserve: refuse any task that would
+leave less than, say, 20\,\%. That is wrong in both directions:
+\begin{itemize}
+\item \textbf{Too careful on short tasks.} A 5\,\% trip rarely misses its estimate by much, so robots go charging
+ when they could be working.
+\item \textbf{Too thin on long tasks.} Errors grow with the trip. If a robot drains 30\,\% faster than expected, a 60\,\%
+ trip really costs 78\,\%, and the 20\,\% reserve is nearly gone.
+\end{itemize}
+Nobody knows a robot's true drain in advance either: batteries age, loads differ, floors differ. So the question is not
+``is there 20\,\% left?'' but \textbf{``how likely is it that this robot fails, and is that acceptable?''}
+
+\section{What it fixes}
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{46mm}Y@{}}\toprule
+\textbf{Problem} & \textbf{What we do} \\\midrule
+Robots take tasks they cannot finish & \textbf{Risk gate:} the spare battery grows with the trip, sized for a 1\,\% chance of ending below 5\,\% \\
+The estimate turns out wrong & The robot re-checks all the time, \textbf{gives the task back} early and goes to charge; another robot takes over \\
+A load is already on board & It is \textbf{set down} and the next robot continues from there \\
+A trip is too long for any robot & The transport is \textbf{split into relay legs} \\
+Robots wait between tasks & A busy robot may \textbf{claim its next task} by bidding on when it will be free \\
+Robots crowd chargers or park in walkways & \textbf{One robot per charger}; idle robots drive to a free bay \\
+A dead robot seals an aisle & The \textbf{aisle closes}: others route round it, its tasks wait, work elsewhere goes on, it reopens on pickup \\
+A robot's program crashes & After 5\,s of silence it counts as dead and its work is auctioned again \\
+\bottomrule\end{tabularx}
+
+\section{How it works}
+\begin{center}\begin{tikzpicture}[node distance=5mm,every node/.style={font=\small},
+b/.style={draw=ink,rounded corners=2pt,fill=soft,align=center,minimum height=11mm,text width=25mm}]
+\node[b](t){Task appears}; \node[b,right=of t](g){Risk gate:\\who can afford it?};
+\node[b,right=of g](a){Auction:\\lowest bid wins}; \node[b,right=of a](r){Robot re-checks and works};
+\node[b,right=of r](d){Done, then\\next or charge};
+\draw[-Latex](t)--(g);\draw[-Latex](g)--(a);\draw[-Latex](a)--(r);\draw[-Latex](r)--(d);
+\draw[-Latex,warm](r.south)--++(0,-5mm)-|node[pos=.25,below]{would run low: gives the task back}(g.south);
+\end{tikzpicture}\end{center}
+
+A mission costs \textbf{drive there + the work + carry the load + drive to the nearest charger}, along the real one-way
+aisles. A robot is allowed in when
+\[ \text{battery}-(\text{mission}+3\%)\times(\mu+z\,\sigma)\;\ge\;5\% ,\qquad \mu=1.15,\ \sigma=0.144,\ z=2.33\ \Rightarrow\ \times1.49 . \]
+$\mu$ and $\sigma$ are the fleet's average drain and its spread, $z$ comes from the chosen risk of 1\,\%, and 3\,\% is an allowance
+for congestion near chargers. \textbf{Example:} a 21\,\% mission needs 40.7\,\%, so a 90\,\% robot may bid and a 35\,\% robot may not.
+
+\begin{center}\begin{tikzpicture}\begin{axis}[width=0.8\linewidth,height=52mm,xlabel={Mission cost, as estimated (\%)},
+ylabel={Battery needed (\%)},xmin=0,xmax=60,ymin=0,ymax=100,legend pos=north west,legend cell align=left,grid=major,grid style={gray!20},font=\small,legend style={font=\small}]
+\addplot[warm,thick,dashed,domain=0:60]{x+20};\addlegendentry{Fixed 20\,\% reserve}
+\addplot[ink,very thick,domain=0:60]{(x+3)*1.4855+5};\addlegendentry{Risk gate (1\,\%)}
+\end{axis}\end{tikzpicture}\\[-2pt]
+{\small Below about 22\,\% the risk gate asks for less battery than the fixed rule; above it, for more.}\end{center}
+
+\section{What is new, honestly}
+Most single ideas already exist in research. \textbf{The contribution is the combination, running end to end and measured.}
+
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{42mm}>{\raggedright\arraybackslash}p{23mm}Y@{}}\toprule
+\textbf{Idea} & \textbf{How new} & \textbf{Why}\\\midrule
+Risk limit inside a battery auction, with the trip to the charger, the robot's own veto and a check that the promise holds & Moderate &
+Chance-constrained allocation exists (Ponda 2012; Asghar 2022, recharging). We found no paper with the full combination, but our search was short. \\
+Give back + set down + planned relays & Combination & Relays and recharging exist (Calvo \& Capit\'an 2025; relay delivery, arXiv 2509.14127). \\
+Finish-time bids under a risk gate & Combination & Finish-time bidding comes from Open-RMF; we gate both missions together. \\
+Learning each robot's drain & Low & Talamali et al.\ 2025 is close, and in our tests it did not help. \\
+Closing blocked aisles & Engineering & Standard in spirit, but needed for the system to be usable. \\
+\bottomrule\end{tabularx}
+
+\par\pagebreak[4]\textbf{Our most interesting findings are results, not features:}
+\begin{itemize}
+\item \textbf{Most broken promises came from the floor, not the battery.} 1.8\,\% of accepted missions ended badly instead of
+ 1\,\%. With robots ignoring each other it was 0.04\,\%, and 85\,\% of bad endings followed a one-step jump in the remaining
+ route: a robot nudged past an aisle entrance had to loop round. Letting robots reverse a little brought it to 0.63\,\%.
+\item \textbf{The risk gate and finish-time bids help for different reasons.} The gate stops failures; finish-time bids raise throughput.
+\item \textbf{Two ideas did not pay off}: drain learning gave no measurable gain, and relays cost capacity under heavy load. We report both.
+\end{itemize}
+
+\section{Results}
+18 robots, 400\,s per run, 5 seeds, same tasks for every method; $\pm$ is a 95\,\% confidence interval.
+
+\begin{tabularx}{\linewidth}{@{}Yrrr@{}}\toprule
+\textbf{Method (saturated load)} & \textbf{Jobs} & \textbf{Give-backs} & \textbf{Robots lost}\\\midrule
+\emph{Default drain}\\
+No battery awareness & 94 & 14 & 16.0\\
+Fixed 20\,\% reserve & 253 & 51 & 0.2\\
+Risk gate & 261 & 3.6 & 0\\
+Risk gate + relays + finish-time bids & \textbf{355} & 12 & 0\\
+\quad + drain learning (full system) & 344 & 10 & 0\\
+Fixed 20\,\% + relays + finish-time bids & 311 & 321 & 0\\\midrule
+\emph{Demanding drain}\\
+No battery awareness & 30 & 15 & 17.6\\
+Fixed 20\,\% reserve & 226 & 186 & 0.6\\
+Risk gate & \textbf{292} & 2.8 & 0\\
+Full system & 264 & 5.4 & 0.4\\\bottomrule\end{tabularx}
+
+\begin{itemize}
+\item At default drain the gate's gain in jobs ($+8\pm12$) is within noise; its gain is the fall in give-backs. Finish-time bids then add 36\,\%.
+ At demanding drain the gate adds $66\pm11$ jobs. At normal load all methods finish about the same number.
+\item \textbf{The 1\,\% promise:} 0.63\,\% bad endings at default drain (kept). 1.41\,\% at demanding drain, 13 of 922 (missed slightly).
+\item \textbf{Blocked aisles, live:} one robot killed and one crashed, in two aisles. Both closed, no other robot entered, 94 jobs finished in
+ that minute, and both reopened on pickup.
+\end{itemize}
+{\small The table and the 1\,\% check were measured just before the blocked-aisle change, and not repeated after it.}
+
+\section{Our version or the other one?}
+A second version adds a \emph{conformal} risk gate, Gazebo hooks and other features. \textbf{We have only seen
+screenshots of it}, not its code or results, so this compares designs. It starts from the older code, before the warehouse floor.
+
+\keybox{\textbf{Verdict.} \textbf{Our version is the better system and should be the base. Its conformal gate is the better research
+idea and is worth adding on top}, switched off by default, after a fair test. Merging the other way would mean redoing the warehouse,
+routing, chargers and failsafe.}
+
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{33mm}>{\raggedright\arraybackslash}p{19mm}Y@{}}\toprule
+\textbf{Part} & \textbf{Better} & \textbf{Why}\\\midrule
+Warehouse, one-way routes & Ours & It has the old open floor plus a small layout file; ours is a full floor with costs along real routes\\
+Blocked aisles, idle parking, charger choice & Ours & Found and fixed on the live system\\
+Evidence & Ours & Confidence intervals, calibration and a live check; none seen for the other\\
+Risk gate & Undecided & See below\\
+Extra drain spikes & Theirs & A realistic stress test ours lacks, and the one the conformal gate needs\\
+Crashes, late give-backs & Equal & Both have them\\
+Charger waiting in the gate & Theirs & We give one robot per bay but do not predict the wait; it is rarely needed (robots wait about 0.3\,\% of the time)\\
+Battery ageing & Theirs, small & Ours has fixed differences between robots only\\
+Gazebo / Nav2 & Theirs & Ours has none; it is the planned next step\\\bottomrule\end{tabularx}
+
+\subsection*{The conformal gate: what it changes}
+Ours assumes drain follows a bell curve and works out the margin from $\mu$ and $\sigma$. A conformal gate assumes no shape. It keeps the last
+$n$ finished missions, computes \emph{real use / estimate} for each, and uses (for 1\,\%) roughly the 99th percentile as the multiplier.
+
+\begin{tabularx}{\linewidth}{@{}>{\raggedright\arraybackslash}p{33mm}YY@{}}\toprule
+ & \textbf{Ours (bell curve)} & \textbf{Conformal}\\\midrule
+Works from the first mission & Yes & No: 1\,\% needs at least 99 missions, so it needs a fallback\\
+If the model is right & As tight as it gets & About the same, noisier\\
+If the model is wrong (spikes, ageing) & Can break its promise without noticing & Adapts by itself\\
+Covers congestion & Only through the fixed 3\,\% & Yes, if the missions show it\\
+Per-robot & Yes, learned & Average over the fleet, unless each robot has its own 99+ missions\\
+Type of promise & Model probability & Average over missions, if past and future missions are alike\\\bottomrule\end{tabularx}
+
+\textbf{Two traps.} Missions that were given back have no final cost, so leaving them out makes the gate look safer than it is.
+And the gate chooses which missions happen, so past and future are not strictly alike: the guarantee becomes approximate.
+
+\textbf{Why not switch now?} In our simulation drain really is close to a bell curve, so there is little to gain at default settings. The likely
+wins are the demanding case (1.41\,\%) and sudden spikes. Our short search found no paper using conformal prediction for
+battery-aware multi-robot allocation, so it \textbf{is probably the most novel single idea} in either version, but only once it is tested.
+
+\textbf{The fair test:} one warehouse, same seeds, drain spikes on and off, both gates at 1\,\%. Compare bad endings and jobs. If conformal keeps 1\,\%
+under spikes while ours does not, without losing jobs, it becomes the headline result.
+
+\subsection*{What to take over, in order}
+\begin{enumerate}
+\item Drain spikes (a small change, gives the stress test).
+\item The conformal gate, off by default, with the bell curve as fallback until 99 missions, and given-back missions counted.
+\item Gazebo/Nav2 with about 6 robots on the 16\,GB machine.
+\item Skip for now: battery ageing and charger-wait prediction (little effect expected).
+\end{enumerate}
+
+\section{Limits}
+Simulation only: no real robots, no Gazebo physics yet, 18 robots, short runs. Energy is linear in distance. One central allocator (if it stops,
+nothing new is assigned). Collision avoidance reduces contact but does not guarantee none. Routes are specific to this floor. A closed aisle's
+tasks wait for a worker. The 1\,\% is a model probability, not a guarantee.
+
+\section{Questions we may be asked}
+\begin{itemize}
+\item \textbf{Why not just a bigger reserve?} It helps long trips and hurts short ones even more. The right margin depends on the trip.
+\item \textbf{Why 1\,\%?} It is a setting. At default drain, 20\,\% risk has robots refusing 40\,\% of what the allocator offers; at 1\,\% they refuse 1.6\,\%.
+\item \textbf{Why can a robot refuse?} It knows its own drain; the allocator only estimates it.
+\item \textbf{Why central?} Simpler to test. Robots still protect themselves by refusing and giving back.
+\item \textbf{Is it new?} The parts mostly are not. The tested combination and the finding about routes are.
+\end{itemize}
+
+{\small\raggedright\textbf{Where to look next:} \texttt{docs/STUDY\_GUIDE.md} (details), \texttt{docs/paper/} (IEEE paper), \texttt{docs/REFERENCES.md} (the seven papers),
+\texttt{docs/results/} (raw numbers). Also named here: Ponda, Johnson \& How 2012 (chance-constrained allocation); arXiv:2509.14127 (relay delivery).\par}
+\end{document}
