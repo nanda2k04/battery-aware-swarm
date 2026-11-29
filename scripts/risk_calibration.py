@@ -45,8 +45,9 @@ def run(cfg, seed, seconds=400, n=18, dt=0.1, rate=1.2):
                 accepted += 1
             for _, tid, _, at in ev:
                 alloc.on_released(a.robot_id, tid, robots[a.robot_id].battery, at)
+        dead = [(o.x, o.y) for o in robots.values() if o.state == DEAD]
         for r in robots.values():
-            for kind, tid, reason, at in r.step(dt, [(o.x, o.y) for o in robots.values() if o is not r]):
+            for kind, tid, reason, at in r.step(dt, [(o.x, o.y) for o in robots.values() if o is not r], dead):
                 if kind == 'completed':
                     alloc.on_completed(r.id, tid)
                     continue

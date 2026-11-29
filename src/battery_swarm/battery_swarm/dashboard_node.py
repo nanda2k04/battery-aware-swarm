@@ -105,6 +105,8 @@ class DashboardNode(Node):
         """Add the travel routes the map draws (along the aisles): each robot to its
         current target, each transport pickup -> drop-off, each task's end -> nearest charger."""
         lay = self.floor
+        lay.set_blocked([(r['x'], r['y']) for r in snap['robots'] if r['state'] == 'DEAD'])
+        snap['closed'] = lay.closed_rects()
         r2 = lambda pts: [[round(x, 1), round(y, 1)] for x, y in pts]
         tasks = {t['id']: t for t in snap['tasks']}
         for t in snap['tasks']:

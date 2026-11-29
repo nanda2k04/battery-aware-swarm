@@ -41,7 +41,7 @@ demanding drain while completing $66\pm11$ more jobs than a fixed 20\% reserve, 
 finish-time bidding raised saturated throughput by 36\% over the gate alone. At the
 default $\varepsilon=1\%$ the measured rate of missions ending badly was 0.6\% at default
 drain and 1.4\% under demanding drain. All decision logic sits in a ROS-free core
-verified by 70 automated tests, and a live dashboard shows the fleet.
+verified by 74 automated tests, and a live dashboard shows the fleet.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -269,7 +269,8 @@ costs no more than going via the task, so an aborting robot can usually still re
 one-way aisles can break this, which the floor $f$ has to absorb. A robot silent for
 5\,s is dropped and its work re-auctioned, as is any assignment a robot does not confirm
 within 3\,s. A dead robot raises an alert; once a worker confirms having collected it, it
-continues from a free charger.
+continues from a free charger. Until then its aisle is closed: routes avoid it, no task in
+it is assigned and robots inside drive out. A crashed robot is treated the same.
 
 \begin{figure}[t]
 \centering
@@ -488,14 +489,14 @@ all 18 robots parked within 39\,s.
 
 \subsection{Verification and Limitations}
 
-The ROS-free core is covered by 70 automated tests: energy (return and loaded legs),
+The ROS-free core is covered by 74 automated tests: energy (return and loaded legs),
 task kinds and the transport cycle, set-down and carry-on, robot behaviour, allocator
 behaviour and the retry guard, the risk gate, finish-time bids, relays, drain learning,
 warehouse routing, charger choice and parking, lost and late messages, collision
 avoidance and full 18-robot runs. The model is a simulation: battery is linear, relays
 use equal route shares, $\varepsilon$ is a per-mission model probability under a normal
-approximation and is slightly exceeded under demanding drain, robots wait rather than reroute, so
-a dead robot can block an aisle until it is collected, and runs are short (400\,s).
+approximation and is slightly exceeded under demanding drain, a dead
+robot's aisle stays closed until it is collected, and runs are short (400\,s).
 
 \section{Conclusion}
 
@@ -514,7 +515,7 @@ dependence on the old reserve for docking; and idle robots parked in one-way ais
 sealed them until robots were made to park in chargers.
 
 \textbf{Future Work:} chargers with queues and expected-wait bids; aisle congestion in
-the risk gate; rerouting around a blocked aisle; a non-linear
+the risk gate; a non-linear
 charging curve; smarter relay points (at chargers rather than equal legs); and
 deployment on physical robots or Gazebo with Nav2.
 

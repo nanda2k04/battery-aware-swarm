@@ -151,9 +151,9 @@ const label = (s, t, x, y, w, h, color, o = {}) => s.addText(t, { x, y, w, h, fo
   s.addText('Simplified', { x: 5.2, y: 1.3, w: 4.3, h: 0.4, fontSize: 20, bold: true, color: C.accent2, margin: 0, isTextBox: true });
   s.addText(bullets(['One central allocator scores bids; robots only veto. Peer-to-peer bidding is future work',
     'Own heading planner instead of Nav2', 'No k-means zones; one flat auction is enough at this fleet size',
-    'Fixed warehouse routes; no rerouting or charger queues']),
+    'Routes specific to this warehouse; no charger queues']),
     { x: 5.2, y: 1.8, w: 4.3, h: 3.0, fontSize: 15, color: C.text1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 8 });
-  s.addNotes('Say the right column before an examiner asks. The synopsis described decentralised bidding and Nav2; we built a central allocator with a robot-side veto and our own local planner. The decision logic is isolated in core, so those layers can be replaced. Routes are specific to this warehouse, and a robot waits rather than reroutes around a blocked aisle.');
+  s.addNotes('Say the right column before an examiner asks. The synopsis described decentralised bidding and Nav2; we built a central allocator with a robot-side veto and our own local planner. The decision logic is isolated in core, so those layers can be replaced. Routes are specific to this warehouse, and a blocked aisle is closed and routed around until the dead robot is collected.');
 
   // ─────────────────────────────────────────────── How it works
   pres.addSection({ title: 'How it works' });
@@ -422,7 +422,7 @@ const label = (s, t, x, y, w, h, color, o = {}) => s.addText(t, { x, y, w, h, fo
   pres.addSection({ title: 'Proof' });
   s = pres.addSlide({ masterName: 'LIGHT', sectionTitle: 'Proof' });
   title(s, 'What has been verified');
-  [['70', 'automated tests (no ROS needed)', C.accent1], ['18', 'live ROS 2 robot nodes', C.accent3], ['PASS', 'end-to-end handoff after every change', C.accent5], ['5 × 15', 'seeded runs: 5 seeds, 15 policy arms', C.accent2]].forEach((t, i) => {
+  [['74', 'automated tests (no ROS needed)', C.accent1], ['18', 'live ROS 2 robot nodes', C.accent3], ['PASS', 'end-to-end handoff after every change', C.accent5], ['5 × 15', 'seeded runs: 5 seeds, 15 policy arms', C.accent2]].forEach((t, i) => {
     const x = 0.5 + i * 2.3;
     panel(s, x, 1.4, 2.1, 1.9);
     s.addText(t[0], { x, y: 1.55, w: 2.1, h: 0.9, align: 'center', fontSize: 40, bold: true, color: t[2], margin: 0, isTextBox: true, fontFace: 'Cambria' });
@@ -475,7 +475,7 @@ const label = (s, t, x, y, w, h, color, o = {}) => s.addText(t, { x, y, w, h, fo
   s = pres.addSlide({ masterName: 'DARK', sectionTitle: 'Proof' });
   title(s, 'Limits and next steps', true);
   s.addText('Limits', { x: 0.5, y: 1.3, w: 4.2, h: 0.4, fontSize: 20, bold: true, color: C.accent2, margin: 0, isTextBox: true });
-  s.addText(bullets(['1% promise slightly exceeded under demanding drain (1.4%)', 'No rerouting: a dead robot can block an aisle until collected', 'Greedy central auction; a single point of failure',
+  s.addText(bullets(['1% promise slightly exceeded under demanding drain (1.4%)', 'A dead robot closes its aisle until a worker collects it', 'Greedy central auction; a single point of failure',
     'Relays cost capacity; learning adds no throughput yet', 'Simulation only; linear battery model']),
     { x: 0.5, y: 1.8, w: 4.2, h: 3.0, fontSize: 15, color: C.background1, margin: 0, isTextBox: true, valign: 'top', paraSpaceAfter: 8 });
   s.addText('Next', { x: 5.2, y: 1.3, w: 4.3, h: 0.4, fontSize: 20, bold: true, color: C.accent1, margin: 0, isTextBox: true });

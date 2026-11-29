@@ -17,7 +17,7 @@ from typing import Dict, List, Optional, Tuple
 from .config import SwarmConfig
 from .energy import EnergyModel
 from .layout import Point
-from .robot_model import CARRYING, EXECUTING, IDLE, RETURNING, WORKING, RobotView
+from .robot_model import CARRYING, DEAD, EXECUTING, IDLE, RETURNING, WORKING, RobotView
 from .tasks import kind_of
 
 PENDING = 'Pending'
@@ -175,9 +175,9 @@ class Allocator:
                 self.jobs_completed += 1
 
     def drop_robot(self, robot_id: int) -> Optional[RobotView]:
-        """A robot stopped responding: forget it and auction its tasks again (a load it
-        was carrying starts from where it was last seen). Returns its last known view."""
-        r = self.robots.pop(robot_id, None)
+        """A robot stopped responding: count it as dead where it was last seen, and auction
+        its tasks again (a load it was carrying starts from there). Returns its view."""
+        r = self.robots.get(robot_id)
         self._given.pop(robot_id, None)
         self._mission_start.pop(robot_id, None)
         for t in self.tasks.values():
@@ -186,6 +186,8 @@ class Allocator:
                     t.x, t.y = self.energy.layout.snap(r.x, r.y)
                     t.relocated += 1
                 t.status, t.assigned_to = PENDING, -1
+        if r is not None:
+            r.state, r.current_task_id, r.queued_task_id, r.carrying = DEAD, -1, -1, False
         return r
 
     # -- online drain learning ---------------------------------------------
@@ -340,7 +342,15 @@ class Allocator:
         pending = sorted((t for t in self.tasks.values() if t.status == PENDING),
                          key=lambda t: (-t.priority, t.id))
 
+        layout = self.energy.layout
+        layout.set_blocked([(r.x, r.y) for r in self.robots.values() if r.state == DEAD])
         for task in pending:
+            if layout.is_closed((task.x, task.y)) or (task.drop and layout.is_closed(task.drop)):
+                if not task.deferred:
+                    task.deferred = True
+                    events.append(('deferred', -1, task.id, f'{kind_of(task.kind).label} T{task.id} waiting: '
+                                                            'its aisle is closed by a dead robot'))
+                continue
             if not self.energy.is_serviceable(task.x, task.y, task.work_cost, task.drop):
                 if not self._try_relay(task, events):
                     task.status = INFEASIBLE

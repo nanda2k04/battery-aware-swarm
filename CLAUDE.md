@@ -36,7 +36,7 @@ src/battery_swarm/battery_swarm/
     dashboard_node.py           stdlib HTTP server + ROS client; JSON API
     web/index.html              single-file dashboard (vanilla JS, canvas)
 src/battery_swarm/launch/swarm.launch.py
-src/battery_swarm/test/test_core.py   70 tests (no ROS needed)
+src/battery_swarm/test/test_core.py   74 tests (no ROS needed)
 scripts/smoke_test.py, smoke.sh       end-to-end handoff test (needs the Docker image)
 scripts/compare_policies.py            ablation, 2 loads x 2 drain profiles, 95% CIs (headless, ~2 min on 8 cores)
 scripts/risk_calibration.py           does the risk gate keep its promise? (headless, ~1.5 min)
@@ -82,7 +82,7 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
   middle cross-aisle (100 tall) with 8 chargers at the rack ends (y 254), forward-pick block
   (y 340–440), front cross-aisle with 8 chargers at the rack ends (y 454), docks receiving /
   packing / shipping (y 525–595). 24 bays, **one robot per bay**. Robots take the nearest free bay their battery can reach and
-  keep it while it stays free (`_free_bay`); only if none is in reach do they wait 45 short of a
+  keep it while it stays free (`_free_bay`); only if none is in reach do they wait 32 short of a
   taken one (`WAIT_RADIUS`), whose robot gives way once charged (`_yield_bay`). **Idle robots never
   stand in a walkway:** they drive to a free bay (`_seek_bay`) and stay assignable on the way.
   8 rack rows per block (30 wide), 9 aisles 80 wide,
@@ -133,10 +133,15 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
   broadcasts confirm it (an outdated "idle" broadcast used to get it several tasks); a task its
   broadcasts don't list for `LOST_AFTER` (3 s) is auctioned again. A transport that
   even a full idle robot can't take is split into relay legs (`_try_relay`).
-  A robot silent for 5 s is dropped and its work re-auctioned (`drop_robot`, `ROBOT_TIMEOUT` in
+  A robot silent for 5 s is counted as dead and its work re-auctioned (`drop_robot`, `ROBOT_TIMEOUT` in
   `allocator_node`); a give-back from a robot that no longer owns the task is ignored.
 - **Dead robot:** 4 s pop-up + event kind `pickup`; a worker collects it and presses *Picked up* in its table row
   (`/robot_pickup` → `RobotModel.recover`: closest free charger). Until then it is an obstacle.
+- **Blocked aisle failsafe:** a dead robot closes its aisle (`Warehouse.set_blocked/closed`): routes go
+  round it, no task is handed out in it, robots in it drive out (reversing if need be), robots heading
+  into it give their task back (`aisle_closed`). A robot silent for 5 s counts as dead where it was last
+  seen (stays listed until picked up). Anything else: no closer to the target for 25 s → treat the way
+  ahead as blocked for 60 s (`_watch_for_jams`). Closed aisles are tinted red on the map.
 - **Retry guard:** a task remembers the battery at which a robot gave it back; that robot
   is skipped until it gains 10 %. Without this, refusals loop forever (this was a real bug,
   12,000+ handoffs in a stress run; regression test exists).
@@ -234,7 +239,7 @@ Do not claim results the repo doesn't back (see "Verified" below).
 
 Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run the scripts to refresh).
 
-- 70 tests pass (message traffic; dead-robot pickup; late give-backs / silent robots; idle parking / charger choice / lost assignments; code-review regressions; one robot per charger; opportunity charging; warehouse routing/one-way/snap/zones/swarm; energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
+- 74 tests pass (closed aisles / crashed and stuck robots; message traffic; dead-robot pickup; late give-backs / silent robots; idle parking / charger choice / lost assignments; code-review regressions; one robot per charger; opportunity charging; warehouse routing/one-way/snap/zones/swarm; energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
   queueing, relays, drain learning, collision avoidance, headless 18-robot swarm).
 - **Risk gate calibration** (`risk_calibration.py`, warehouse, 3 seeds × 400 s, saturated): share of
   accepted missions ending in a low-battery give-back or death (an upper bound). At ε = 0.01: default
@@ -278,9 +283,11 @@ Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run
   one-way aisle and one dead in its mouth blocked it for good (981 give-backs), one robot waited at a
   full robot's bay, one task was assigned to a robot that never had it. After the fixes, live: no
   idle/returning robot stood off a bay longer than 0.5 s (90 s); with generation off every task was
-  finished and 18/18 robots parked within 39 s; 0 deaths, 0 shared bays. These are short checks: the
+  finished and 18/18 robots parked within 39 s; 0 deaths, 0 shared bays. With one robot killed and one
+  process crashed in aisles: both aisles closed, 0 s of other robots in them over 60 s, 94 jobs done,
+  reopened on pickup. 12 saturated 300 s runs: 0 robots lost. These are short checks: the
   "0 deaths" figures above are from runs of ≤10 min. 50-min headless runs *before* this fix lost 3
-  robots in 12 runs (all while returning); not repeated since. No rerouting around a blocked aisle.
+  robots in 12 runs (all while returning); not repeated since. Rerouting added since.
 - Live, killing one robot's process: its task was with another robot within 6 s.
 - **CPU (8-core M1, 18 robots):** ~440 % on mains power, ~700 % with Low Power Mode, where robots waited
   for a core 53 % of the time and updates slipped to 16 Hz; same at 1×/3×/5× because ~6,500 robot-to-robot

@@ -36,9 +36,12 @@ STALL_HOLD = 4.0       # simulated seconds to wait before trying again
 BAY_TAKEN = 12.0       # a bay is taken if another robot's centre is this close to it
 BAY_AVOID = 8.0        # seconds to avoid a bay we got stuck trying to reach
 RETARGET_EVERY = 1.0   # seconds between re-picking a free bay while returning
-WAIT_RADIUS = 45.0     # a taken charger: wait this far from it (clear of the robot charging there)
+WAIT_RADIUS = 32.0     # a taken charger: wait this far from it (clear of the robot charging there)
 WAIT_RETARGET = 0.5    # while waiting, look for a free bay at least this often
-REACH_MARGIN = 1.0     # battery % to keep when judging whether a free bay can be reached
+STUCK_AFTER = 25.0     # no closer to our target for this long: treat the way ahead as blocked ...
+STUCK_AHEAD = 30.0     # ... this far along our route ...
+STUCK_FORGET = 60.0    # ... for this long
+REACH_MARGIN = 3.0     # battery % to keep when judging whether a free bay can be reached
 YIELD_AFTER = 2.0      # an idle, charged robot gives up its bay to one waiting this long beside it
 
 
@@ -109,6 +112,8 @@ class RobotModel:
         self._retarget = 0.0                        # seconds until we re-pick a free bay
         self._blocked: Dict[Point, float] = {}      # bay -> seconds we avoid it (couldn't get in)
         self._idle_time = 0.0                       # idle away from a charger, unassigned
+        self._progress = (None, 0.0, 0.0)           # (target, closest we got to it, seconds since)
+        self._jams: Dict[Point, float] = {}         # places we got stuck -> seconds to keep avoiding them
         self._crowded = 0.0                         # seconds a robot has stood waiting for our bay
         self._seen: Sequence[Point] = ()            # neighbours at the previous step (who is standing still)
         self.phase = ''                             # WORKING: 'work', 'load' or 'unload'
@@ -192,6 +197,8 @@ class RobotModel:
         """Take a task, unless this robot's own estimate says it can't finish it.
         While busy, a robot may hold one task to start next (`queue_ahead`): it then
         checks it can afford the rest of its current task *and* the next one."""
+        if self.energy.layout.is_closed((task.x, task.y)) or (task.drop and self.energy.layout.is_closed(task.drop)):
+            return [('released', task.id, 'aisle_closed', None)]
         if self.state in (EXECUTING, WORKING, CARRYING) and self.cfg.queue_ahead > 0 \
                 and self.queued is None and self.task is not None:
             end = self.task.drop or (self.task.x, self.task.y)
@@ -217,9 +224,10 @@ class RobotModel:
             self.mission_drain = max(0.5, self._rng.gauss(1.0, self.cfg.drain_noise))
         return []
 
-    def step(self, dt: float, neighbors: Sequence[Point] = ()) -> List[RobotEvent]:
+    def step(self, dt: float, neighbors: Sequence[Point] = (), dead: Sequence[Point] = ()) -> List[RobotEvent]:
         """Advance dt simulated seconds. `neighbors` are the (estimated) current
-        positions of every other robot; they are avoided while moving."""
+        positions of every other robot; they are avoided while moving. `dead` are those
+        of them that are out of action: their aisles are closed."""
         events: List[RobotEvent] = []
         self.vx = self.vy = 0.0
         parking = self.state == IDLE and not self._at_charger()
@@ -231,9 +239,14 @@ class RobotModel:
         if self.battery <= 0 and self.state != CHARGING:   # on a charger is not stranded
             return self._die(events)
 
+        self._watch_for_jams(dt, neighbors)
+        self.energy.layout.set_blocked([*dead, *self._jams])
         if self.state in (EXECUTING, WORKING, CARRYING):
             t = self.task
-            if self._must_abort():
+            if self._cut_off():
+                self._release('aisle_closed', events)
+                self.state, self._idle_time = IDLE, 0.0
+            elif self._must_abort():
                 self._release('low_battery', events)
                 self._start_return()
             elif self.state == EXECUTING:
@@ -290,6 +303,42 @@ class RobotModel:
         self._idle_time = 0.0
         self._retarget = 0.0                    # pick a free bay on the next step
         self.state = RETURNING
+
+    def _target(self) -> Optional[Point]:
+        """Where we are driving to right now."""
+        if self.state == EXECUTING:
+            return self.task.x, self.task.y
+        if self.state == CARRYING:
+            return self.task.drop
+        if self.state == RETURNING or (self.state == IDLE and not self._at_charger()):
+            return self._bay_target
+        return None
+
+    def _cut_off(self) -> bool:
+        """The task can't be finished: it leads into a closed aisle."""
+        t, layout, here = self.task, self.energy.layout, (self.x, self.y)
+        if self.state == EXECUTING:
+            return not layout.reachable(here, (t.x, t.y)) or (t.drop is not None and layout.is_closed(t.drop))
+        return self.state == CARRYING and not layout.reachable(here, t.drop)
+
+    def _watch_for_jams(self, dt: float, neighbors: Sequence[Point]) -> None:
+        """Failsafe for anything that stops us without being a known dead robot: after a
+        while without getting closer, avoid the spot just ahead on our route for a while."""
+        self._jams = {p: t - dt for p, t in self._jams.items() if t > dt}
+        target = self._target()
+        if target is None or (target == self._bay_target and self._taken(target, neighbors)):
+            self._progress = (None, 0.0, 0.0)        # not driving, or waiting for a charger
+            return
+        goal, best, since = self._progress
+        d = self.energy.dist(self.x, self.y, *target)
+        if target != goal or d < best - 10.0:
+            self._progress = (target, d, 0.0)
+        elif since + dt < STUCK_AFTER:
+            self._progress = (goal, best, since + dt)
+        else:
+            ahead = self.energy.layout.point_along((self.x, self.y), target, min(1.0, STUCK_AHEAD / max(d, 1.0)))
+            self._jams[ahead] = STUCK_FORGET
+            self._progress = (None, 0.0, 0.0)
 
     def _seek_bay(self, dt: float, neighbors: Sequence[Point]) -> bool:
         """Drive to a free charging bay; True once parked in it (then `bay` is set)."""

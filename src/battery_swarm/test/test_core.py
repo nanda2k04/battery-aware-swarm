@@ -179,9 +179,10 @@ def simulate(n_robots=18, seconds=400, seed=3, dt=0.1, cfg=None, on_step=None):
         for a in alloc.plan()[0]:
             for kind, tid, _, at in robots[a.robot_id].assign(spec_of(a.task)):
                 alloc.on_released(a.robot_id, tid, robots[a.robot_id].battery, at); stats['released'] += 1
+        dead = [(o.x, o.y) for o in robots.values() if o.state == DEAD]
         for r in robots.values():
             others = [(o.x, o.y) for o in robots.values() if o is not r]
-            for kind, tid, reason, at in r.step(dt, others):
+            for kind, tid, reason, at in r.step(dt, others, dead):
                 if kind == 'completed':
                     alloc.on_completed(r.id, tid); stats['completed'] += 1
                 else:
@@ -773,7 +774,7 @@ def test_zero_work_time_task_completes_without_dividing_by_zero():
 def _drive_all(robots, seconds, dt=0.1):
     for _ in range(int(seconds / dt)):
         for r in robots:
-            r.step(dt, [(o.x, o.y) for o in robots if o is not r])
+            r.step(dt, [(o.x, o.y) for o in robots if o is not r], [(o.x, o.y) for o in robots if o.state == DEAD])
 
 
 def _robot(rid, x, y, battery):
@@ -864,7 +865,7 @@ def test_silent_robot_is_dropped_and_its_load_carried_on_from_where_it_was():
     a.update_robot(RobotView(1, 400, 300, 60.0, CARRYING, current_task_id=t.id, carrying=True, queued_task_id=nxt.id))
     t.status, nxt.status, t.assigned_to, nxt.assigned_to = ASSIGNED, 'Queued', 1, 1
     a.drop_robot(1)
-    assert 1 not in a.robots and t.status == nxt.status == PENDING
+    assert a.robots[1].state == DEAD and t.status == nxt.status == PENDING
     assert (t.x, t.y) == (400, 300)
 
 
@@ -910,3 +911,62 @@ def test_robot_nudged_just_past_its_target_backs_up_instead_of_looping_round():
     assert W.dist((82.0, 190.0), target) == 10.0
     assert W.dist((82.0, 180.0 + WL.REVERSE - 1), target) == WL.REVERSE - 1
     assert W.dist((82.0, 238.0), (82.0, 130.0)) > 300  # further back is still one-way
+
+
+# --- failsafe: an aisle sealed by robots that are out of action -------------------
+
+def _sealed_aisle():
+    """Seen live: R7 and R10 dead side by side, four robots shut in behind them."""
+    dead = [_robot(7, 633.0, 368.0, 0.0), _robot(10, 606.0, 366.0, 0.0)]
+    inside = [_robot(11, 584.0, 391.0, 63.0), _robot(13, 618.0, 399.0, 35.0),
+              _robot(14, 636.0, 428.0, 60.0), _robot(18, 589.0, 425.0, 60.0)]
+    inside[0].assign(TaskSpec(406, 258.0, 390.0, 2.0))                   # wants out past the dead ones
+    inside[1]._start_return()
+    inside[2].assign(TaskSpec(407, 632.0, 366.0, 2.0))                   # its task is in this aisle
+    inside[3].assign(TaskSpec(382, 589.0, 425.0, 1.0, kind=TRANSPORT, dx=412.0, dy=180.0, work_time=1.0))
+    return dead, inside
+
+
+def test_robots_shut_in_by_dead_ones_drive_out_and_work_goes_round_the_closed_aisle():
+    dead, inside = _sealed_aisle()
+    _drive_all(dead + inside, 60)
+    aisle = lambda r: 340 < r.y < 440 and 570 < r.x < 650
+    assert not any(aisle(r) for r in inside)                             # all got out, backwards
+    assert all(r.state != DEAD for r in inside)
+    r11, _, r14, r18 = inside
+    assert r11.workload == 1 and r18.workload == 1                       # finished by another way
+    assert r14.workload == 0 and r14.task is None                        # given back: can't be reached
+
+
+def test_no_task_is_handed_out_in_a_closed_aisle_until_it_reopens():
+    a = Allocator(CFG)
+    for r in (_robot(7, 633.0, 368.0, 0.0), _robot(10, 606.0, 366.0, 0.0)):
+        r.step(0.1)
+        a.update_robot(r.view())
+    a.update_robot(_robot(1, 500.0, 470.0, 100.0).view())
+    shut, other = a.add_task(632.0, 405.0, 5, 1.0), a.add_task(412.0, 400.0, 1, 1.0)
+    assert [x.task.id for x in a.plan()[0]] == [other.id] and shut.status == PENDING and shut.deferred
+    for rid in (7, 10):                                                  # collected
+        a.update_robot(RobotView(rid, *W.bays[rid], 5.0, CHARGING))
+    a.update_robot(_robot(2, 500.0, 470.0, 100.0).view())
+    assert shut.id in [x.task.id for x in a.plan()[0]]
+
+
+def test_routes_avoid_a_closed_aisle_and_use_it_again_when_reopened():
+    w = WL.Warehouse()
+    a, b = (610.0, 480.0), (610.0, 300.0)
+    direct = w.dist(a, b)
+    w.set_blocked([(606.0, 366.0)])
+    assert w.dist(a, b) > direct and not any(abs(x - 610) < 40 and 340 < y < 440 for x, y in w.route(a, b))
+    assert not w.reachable(a, (632.0, 400.0)) and w.reachable((600.0, 430.0), (632.0, 400.0))
+    w.set_blocked([])
+    assert w.dist(a, b) == direct
+
+
+def test_robot_that_cannot_move_gives_up_on_the_way_ahead():
+    wall = [(590.0, 400.0), (612.0, 400.0), (634.0, 400.0)]               # not known to be dead
+    r = _robot(1, 610.0, 470.0, 100.0)
+    r.assign(TaskSpec(1, 610.0, 300.0, 1.0))                             # straight through this aisle
+    for _ in range(900):
+        r.step(0.1, wall)
+    assert r.workload == 1                                               # took another aisle

@@ -5,7 +5,7 @@ import time
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
-from std_msgs.msg import Float64
+from std_msgs.msg import Float64, Int32
 
 from swarm_interfaces.msg import (
     RobotState, SwarmEvent, SwarmState, Task, TaskAssignment,
@@ -46,6 +46,7 @@ class AllocatorNode(Node):
         self.create_subscription(TaskReleased, '/task_released', self._on_released, 10)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Float64, '/sim_speed', self._on_speed, latched)
+        self.create_subscription(Int32, '/robot_pickup', self._on_pickup, 10)
         self.create_service(AddTask, 'add_task', self._srv_add_task)
         self.create_service(SetBool, 'set_auto_gen', self._srv_auto_gen)
 
@@ -71,6 +72,10 @@ class AllocatorNode(Node):
         self.alloc.update_robot(RobotView(
             m.id, m.x, m.y, m.battery, m.state, m.workload, m.current_task_id,
             m.carrying, m.eta, m.progress, m.task_kind, m.queued_task_id), now)
+
+    def _on_pickup(self, m: Int32):
+        if m.data not in self.last_seen:         # crashed: it won't report back by itself
+            self.alloc.robots.pop(m.data, None)
 
     def _on_done(self, m: TaskCompleted):
         self.alloc.on_completed(m.robot_id, m.task_id)

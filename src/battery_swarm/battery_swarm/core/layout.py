@@ -89,6 +89,8 @@ class Warehouse:
                  rect=(x0, BAY_Y - 24, x0 + BAY_PITCH * BACK_BAYS, BAY_Y + 24), bays=back),
         ]
         self.bays = [b for s in self.stations for b in s['bays']]
+        self.closed: Dict[Tuple[int, int], List[float]] = {}   # (block level, aisle) -> y of what blocks it
+        self._blocked: Tuple = ()
         self._bay_cache: Dict[tuple, Tuple[Point, float]] = {}
         self._start_cache: Dict[tuple, float] = {}
         self._dist_cache: Dict[tuple, float] = {}
@@ -124,6 +126,40 @@ class Warehouse:
     def _length(poly: Sequence[Point]) -> float:
         return sum(distance(*poly[i], *poly[i + 1]) for i in range(len(poly) - 1))
 
+    # -- blocked aisles --------------------------------------------------
+
+    def set_blocked(self, points: Sequence[Point]) -> None:
+        """Where something blocks the floor (dead or crashed robots, a jam). An aisle with
+        a blocked point in it or at its end is closed: routes go round it."""
+        key = tuple(sorted((round(x), round(y)) for x, y in points))
+        if key == self._blocked:
+            return
+        self._blocked, self.closed = key, {}
+        for x, y in key:
+            j = self._aisle(x)
+            for L, (y0, y1) in ((1, BLOCK_A), (3, BLOCK_B)):
+                if y0 - APRON <= y <= y1 + APRON and abs(x - AISLE_X[j]) <= (PITCH - RACK_W) / 2:
+                    self.closed.setdefault((L, j), []).append(y)
+        for cache in (self._bay_cache, self._start_cache, self._dist_cache):
+            cache.clear()
+
+    def is_closed(self, p: Point) -> bool:
+        return self._level(*p) in self.closed
+
+    def reachable(self, a: Point, b: Point) -> bool:
+        """False if b is in a closed aisle, unless a is in there with it on the same side."""
+        seg = self._level(*b)
+        lo, hi = sorted((a[1], b[1]))
+        return seg not in self.closed or (self._level(*a) == seg and not any(lo < y < hi for y in self.closed[seg]))
+
+    def closed_rects(self) -> List[Tuple[float, float, float, float]]:
+        half = (PITCH - RACK_W) / 2
+        return [(AISLE_X[j] - half, self._door(L, -1), AISLE_X[j] + half, self._door(L, 1)) for L, j in self.closed]
+
+    def _clear(self, L: int, j: int, y: float, side: int) -> bool:
+        """Can a robot at y in this aisle drive out of its south (+1) / north (-1) end?"""
+        return not any((b - y) * side > 0 for b in self.closed.get((L, j), ()))
+
     def _door(self, L: int, side: int) -> float:
         """y of the south (side +1) or north (side -1) end of rack block level L."""
         return self.EDGES[L] if side > 0 else self.EDGES[L - 1]
@@ -138,6 +174,8 @@ class Warehouse:
         if la in (1, 3):                         # leave our aisle at the end it flows to
             xa = self._in_aisle(a[0], ja)
             side = AISLE_DIR[ja]
+            if not self._clear(la, ja, a[1], side) and self._clear(la, ja, a[1], -side):
+                side = -side                     # blocked ahead: back out the way we came
             if abs(xa - a[0]) > 0.5:
                 head.append((xa, a[1]))
             y = self._door(la, side)
@@ -156,10 +194,11 @@ class Warehouse:
         free = [L for L in (1, 3) if min(start, end) < L < max(start, end)]   # blocks crossed end to end
         if not free:
             return head + tail
+        way = [j for j in range(len(AISLE_X)) if AISLE_DIR[j] == d]
+        way = [j for j in way if not any((L, j) in self.closed for L in free)] or way
         best = None
-        for j, x in enumerate(AISLE_X):
-            if AISLE_DIR[j] != d:
-                continue
+        for j in way:
+            x = AISLE_X[j]
             mid: List[Point] = []
             for L in (free if d > 0 else reversed(free)):
                 y0, y1 = self._door(L, -d), self._door(L, d)
@@ -173,7 +212,8 @@ class Warehouse:
     def _path(self, a: Point, b: Point) -> List[Point]:
         """Full polyline a .. b, the shorter of the southbound and northbound options."""
         (la, ja), (lb, jb) = self._level(*a), self._level(*b)
-        if la == lb and (la not in (1, 3) or (ja == jb and (b[1] - a[1]) * AISLE_DIR[ja] >= -REVERSE)):
+        if la == lb and (la not in (1, 3) or (ja == jb and (
+                (b[1] - a[1]) * AISLE_DIR[ja] >= -REVERSE or ((la, ja) in self.closed and self.reachable(a, b))))):
             return [a, b]                        # same open area, or ahead (or just behind) in our aisle
         options = [p for p in (self._walk(a, b, +1), self._walk(a, b, -1)) if p is not None]
         return min(options, key=self._length) if options else [a, b]   # (one always exists)

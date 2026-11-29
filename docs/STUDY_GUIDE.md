@@ -284,8 +284,14 @@ follows the standard flow *receiving → put-away → storage → picking → pa
   at saturation (430 vs 380) with zero deaths.
 - **Choosing a bay — one robot per charger.** A returning robot takes the nearest free bay (by
   route) that its battery can reach and keeps it while it stays free. Only if none is in reach does
-  it wait 45 units short of a taken one; the robot there gives way once it is charged. It docks only
+  it wait 32 units short of a taken one; the robot there gives way once it is charged. It docks only
   exactly in an empty bay.
+- **Blocked aisles (failsafe).** A dead robot closes its aisle until it is picked up: routes go round it,
+  no task is handed out in it, robots already inside drive out (reversing if they must) and robots
+  heading into it give their task back. A robot whose program crashes is treated the same, where it was
+  last seen. And for anything else, a robot that gets no closer to its target for 25 s treats the way
+  ahead as blocked for a minute and goes another way. Checked live with one dead and one crashed robot:
+  no other robot entered either aisle and 94 jobs finished in that minute.
 - **Idle robots park.** A robot with nothing to do drives to a free bay instead of standing where
   its last task ended, and can still be given work on the way. Before, two idle robots in a one-way
   aisle could block it for good: tasks were carried in, abandoned and re-auctioned endlessly.
@@ -433,8 +439,8 @@ separate "go around" logic.
   grows with sim speed. Before exact docking (robots stopped at the edge of their bay) it
   was 24.5. Avoidance is good but not a mathematical guarantee over a network.
 
-**Honest limits.** Avoidance is reactive: a robot follows its aisle route and waits if it is
-blocked rather than rerouting, so a dead robot in an aisle can block it.
+**Honest limits.** Avoidance is reactive: a robot follows its aisle route, and goes round an aisle
+only once it is known to be blocked (a dead or crashed robot) or after 25 s without progress.
 
 ---
 
@@ -674,7 +680,7 @@ factor so the load scales with the speed. Default is 3× (`SIM_SPEED` env /
 
 | Layer | How |
 |---|---|
-| Unit + headless (no ROS) | `pytest src/battery_swarm/test` — **70 tests**: message traffic, dead-robot pickup, late give-backs, silent robots, idle robots leave aisles, charger choice and giving way, lost or doubled assignments, splitting a transport no full robot can take; regressions from a code review (route-distance cache at aisle ends, best-case start cost with one-way aisles, zero drain variance, give-back while carrying, relay points never in an aisle or on a charger, zero work time), one robot per charger; warehouse routes never cross a rack and obey one-way aisles, routing around a rack, hand-placed points moved out of racks, tasks spawn in their zones, 18-robot warehouse run with no deaths or rack contact; energy (return trip, loaded leg), task kinds, transport load→carry→unload, set-down and carry-on, robot (refuse, abort, recharge, idle top-up, charging at 0 %), allocator (skip low battery, defer, infeasible, reassign, no refuse/re-offer loop), risk gate (margin grows with mission, ε ordering, ε = 0 legacy), finish-time queueing (near busy robot beats far idle one; both missions budgeted; abort releases the queued task), relays (legs serviceable, unblock in order, count once), drain learning (hungry vs efficient robot learned; gate changes per robot), collision avoidance, 18-robot swarm runs |
+| Unit + headless (no ROS) | `pytest src/battery_swarm/test` — **74 tests**: closed aisles, crashed and stuck robots, message traffic, dead-robot pickup, late give-backs, silent robots, idle robots leave aisles, charger choice and giving way, lost or doubled assignments, splitting a transport no full robot can take; regressions from a code review (route-distance cache at aisle ends, best-case start cost with one-way aisles, zero drain variance, give-back while carrying, relay points never in an aisle or on a charger, zero work time), one robot per charger; warehouse routes never cross a rack and obey one-way aisles, routing around a rack, hand-placed points moved out of racks, tasks spawn in their zones, 18-robot warehouse run with no deaths or rack contact; energy (return trip, loaded leg), task kinds, transport load→carry→unload, set-down and carry-on, robot (refuse, abort, recharge, idle top-up, charging at 0 %), allocator (skip low battery, defer, infeasible, reassign, no refuse/re-offer loop), risk gate (margin grows with mission, ε ordering, ε = 0 legacy), finish-time queueing (near busy robot beats far idle one; both missions budgeted; abort releases the queued task), relays (legs serviceable, unblock in order, count once), drain learning (hungry vs efficient robot learned; gate changes per robot), collision avoidance, 18-robot swarm runs |
 | Does the gate keep its promise? | `scripts/risk_calibration.py` |
 | Which feature helps how much? | `scripts/compare_policies.py` (ablation, 95 % CIs) |
 | End-to-end on real ROS 2 | `scripts/smoke.sh`: force a working robot to 8 %, require it gives the task back and a *different* robot completes it — PASS after every change |
@@ -809,7 +815,7 @@ Only the allocator assigns; it marks the winner busy immediately and tasks have 
 **What if a robot runs out of battery away from a charger?**
 It goes `DEAD`, drops its task (`battery_depleted`), and the task is re-auctioned. A
 short pop-up names the robot and where; after collecting it the worker presses **Picked up** in its row, and it
-continues from a free charger. Until then it stays an obstacle. Rare, but not zero.
+continues from a free charger. Until then its aisle is closed and the others go round it.
 
 **How is this "battery-aware" vs. plain nearest-robot?**
 Plain nearest-robot ignores energy; it will happily send a 20 % robot on a 25 % mission.

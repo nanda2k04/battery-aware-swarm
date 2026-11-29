@@ -12,13 +12,13 @@ from swarm_interfaces.msg import (
 
 from .core.broadcast import Broadcaster
 from .core.config import clamp_speed
-from .core.robot_model import RobotModel, TaskSpec
+from .core.robot_model import DEAD, RobotModel, TaskSpec
 from .ros_params import load_config
 
 STEP_PERIOD = 0.1
 STATE_PERIOD = 0.05  # how often we check whether a broadcast is due (core/broadcast.py)
 MAX_EXTRAPOLATION = 3.0  # simulated seconds
-NEIGHBOR_TIMEOUT = 5.0   # wall seconds without a broadcast: that robot is gone (not an obstacle)
+NEIGHBOR_TIMEOUT = 5.0   # wall seconds without a broadcast: that robot has crashed where it was
 
 
 class RobotNode(Node):
@@ -45,7 +45,7 @@ class RobotNode(Node):
         self.done_pub = self.create_publisher(TaskCompleted, '/task_completed', 10)
         self.released_pub = self.create_publisher(TaskReleased, '/task_released', 10)
         self.broadcast = Broadcaster()
-        self.neighbors = {}  # id -> (x, y, vx, vy, wall time received)
+        self.neighbors = {}  # id -> (x, y, vx, vy, wall time received, state)
         self.create_subscription(RobotState, '/robot_states', self._on_neighbor, 50)
         self.create_subscription(TaskAssignment, '/task_assignment', self._on_assignment, 10)
         self.create_subscription(BatteryOverride, '/set_battery', self._on_battery, 10)
@@ -63,18 +63,20 @@ class RobotNode(Node):
 
     def _on_neighbor(self, m: RobotState):
         if m.id != self.robot_id:
-            self.neighbors[m.id] = (m.x, m.y, m.vx, m.vy, time.monotonic())
+            self.neighbors[m.id] = (m.x, m.y, m.vx, m.vy, time.monotonic(), m.state)
 
     def _neighbor_positions(self, extra_sim: float):
-        """Other robots' positions now, dead-reckoned from their last broadcast."""
+        """Other robots' positions now, dead-reckoned from their last broadcast, and those
+        of the ones that are dead or have crashed (they stay where they were last seen)."""
         now = time.monotonic()
-        for rid in [rid for rid, n in self.neighbors.items() if now - n[4] > NEIGHBOR_TIMEOUT]:
-            del self.neighbors[rid]
-        out = []
-        for x, y, vx, vy, t in self.neighbors.values():
+        out, dead = [], []
+        for x, y, vx, vy, t, state in self.neighbors.values():
+            if state == DEAD or now - t > NEIGHBOR_TIMEOUT:
+                dead.append((x, y))
+                vx = vy = 0.0
             age = min(MAX_EXTRAPOLATION, (now - t) * self.time_scale + extra_sim)
             out.append((x + vx * age, y + vy * age))
-        return out
+        return out, dead
 
     def _on_assignment(self, msg: TaskAssignment):
         if msg.robot_id != self.robot_id:
@@ -91,7 +93,8 @@ class RobotNode(Node):
             self.get_logger().info(f'battery forced to {msg.battery:.0f}%')
 
     def _on_pickup(self, msg: Int32):
-        if msg.data == self.robot_id and self.model.recover(self._neighbor_positions(0.0)):
+        self.neighbors.pop(msg.data, None)       # gone from where it lay; it broadcasts again if it can
+        if msg.data == self.robot_id and self.model.recover(self._neighbor_positions(0.0)[0]):
             self.get_logger().info('picked up by a worker, now charging')
 
     def _on_speed(self, msg: Float64):
@@ -103,7 +106,7 @@ class RobotNode(Node):
         slices = max(1, math.ceil(sim_dt / 0.1))
         sub = sim_dt / slices
         for k in range(slices):
-            self._emit(self.model.step(sub, self._neighbor_positions(k * sub)))
+            self._emit(self.model.step(sub, *self._neighbor_positions(k * sub)))
 
     def _emit(self, events):
         for kind, task_id, reason, at in events:
