@@ -182,7 +182,7 @@ class Warehouse:
     and its length is the travel distance. Routes are found by trying each aisle in both
     overall directions (no graph search), which is cheap enough to cost every bid."""
     name = 'warehouse'
-    exclusive_bays = True    # one robot per charger: a taken bay means wait or go elsewhere
+    exclusive_bays = True    # one robot per charger; idle robots park in them, never in a walkway
 
     def __init__(self):
         # Chargers sit where the work is (measured: robots spent ~17 % of their time driving to a

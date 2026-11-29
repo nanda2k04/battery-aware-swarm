@@ -282,14 +282,14 @@ follows the standard flow *receiving → put-away → storage → picking → pa
   middle cross-aisle gridlocked robots in the aisle leading to it; chargers only at the front were
   worse under saturation; middle + front + back cut charger driving to ~5 % and gave +13 % jobs
   at saturation (430 vs 380) with zero deaths.
-- **Choosing a bay — one robot per charger.** A returning robot takes the free bay with the
-  shortest route, keeps it while it stays free, and only detours to a free bay further away (at
-  most 150 units, and at most half the battery it can spare); chasing free bays across the floor
-  stranded low robots in an earlier version. If its bay is taken it waits 45 units short of it
-  (no motion, so no energy) and keeps looking; after 3 s it accepts any free bay it can still
-  reach. It docks only exactly in an empty bay. (Earlier versions let a robot charge *beside* a
-  taken bay, so ~5 % of charging robots shared a charger; now none do, at the same throughput.
-  The open floor keeps the old rule, which its published results assume.)
+- **Choosing a bay — one robot per charger.** A returning robot takes the nearest free bay (by
+  route) that its battery can reach and keeps it while it stays free. Only if none is in reach does
+  it wait 45 units short of a taken one; the robot there gives way once it is charged. It docks only
+  exactly in an empty bay. (The open floor lets a robot charge beside a taken bay, which its
+  published results assume.)
+- **Idle robots park.** A robot with nothing to do drives to a free bay instead of standing where
+  its last task ended, and can still be given work on the way. Before, two idle robots in a one-way
+  aisle could block it for good: tasks were carried in, abandoned and re-auctioned endlessly.
 - **Where tasks appear** (`Warehouse.random_task`): pick and restock at a forward-pick shelf face;
   scan at a reserve (60 %) or forward shelf; transport is put-away *receiving → shelf* (50 %),
   order *forward shelf → packing* (25 %) or dispatch *packing → shipping* (25 %). Hand-placed
@@ -691,7 +691,7 @@ factor so the load scales with the speed. Default is 3× (`SIM_SPEED` env /
 
 | Layer | How |
 |---|---|
-| Unit + headless (no ROS) | `pytest src/battery_swarm/test` — **62 tests**: regressions from a code review (route-distance cache at aisle ends, best-case start cost with one-way aisles, zero drain variance, give-back while carrying, relay points never in an aisle or on a charger, zero work time), one robot per charger; warehouse routes never cross a rack and obey one-way aisles, routing around a rack, hand-placed points moved out of racks, tasks spawn in their zones, 18-robot warehouse run with no deaths or rack contact; energy (return trip, loaded leg), task kinds, transport load→carry→unload, set-down and carry-on, robot (refuse, abort, recharge, idle top-up, charging at 0 %), allocator (skip low battery, defer, infeasible, reassign, no refuse/re-offer loop), risk gate (margin grows with mission, ε ordering, ε = 0 legacy), finish-time queueing (near busy robot beats far idle one; both missions budgeted; abort releases the queued task), relays (legs serviceable, unblock in order, count once, relay points off the pads), drain learning (hungry vs efficient robot learned; gate changes per robot), free-bay docking (walled-in inner bay), collision avoidance, 18-robot swarm runs |
+| Unit + headless (no ROS) | `pytest src/battery_swarm/test` — **68 tests**: idle robots leave aisles, charger choice and giving way, lost or doubled assignments, splitting a transport no full robot can take; regressions from a code review (route-distance cache at aisle ends, best-case start cost with one-way aisles, zero drain variance, give-back while carrying, relay points never in an aisle or on a charger, zero work time), one robot per charger; warehouse routes never cross a rack and obey one-way aisles, routing around a rack, hand-placed points moved out of racks, tasks spawn in their zones, 18-robot warehouse run with no deaths or rack contact; energy (return trip, loaded leg), task kinds, transport load→carry→unload, set-down and carry-on, robot (refuse, abort, recharge, idle top-up, charging at 0 %), allocator (skip low battery, defer, infeasible, reassign, no refuse/re-offer loop), risk gate (margin grows with mission, ε ordering, ε = 0 legacy), finish-time queueing (near busy robot beats far idle one; both missions budgeted; abort releases the queued task), relays (legs serviceable, unblock in order, count once, relay points off the pads), drain learning (hungry vs efficient robot learned; gate changes per robot), free-bay docking (walled-in inner bay), collision avoidance, 18-robot swarm runs |
 | Does the gate keep its promise? | `scripts/risk_calibration.py` |
 | Which feature helps how much? | `scripts/compare_policies.py` (ablation, 95 % CIs) |
 | End-to-end on real ROS 2 | `scripts/smoke.sh`: force a working robot to 8 %, require it gives the task back and a *different* robot completes it — PASS after every change |

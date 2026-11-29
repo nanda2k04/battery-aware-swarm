@@ -1,7 +1,7 @@
 import math
 import random
 
-from battery_swarm.core.allocator import Allocator, PENDING, ASSIGNED, COMPLETED, INFEASIBLE
+from battery_swarm.core.allocator import Allocator, ASSIGNED, COMPLETED, DrainBelief, INFEASIBLE, LOST_AFTER, PENDING
 from battery_swarm.core.config import SwarmConfig, DEFAULT_BASES
 from battery_swarm.core.energy import EnergyModel
 from battery_swarm.core.layout import OpenFloor, bay_point
@@ -827,3 +827,82 @@ def test_zero_work_time_task_completes_without_dividing_by_zero():
     r = RobotModel(1, 100, 300, OpenCfg(drain_noise=0.0), BASES)
     r.assign(TaskSpec(1, 110, 300, 1.0, work_time=0.0))
     assert any(k == 'completed' for k, *_ in run(r, 3.0))
+
+
+# --- idle robots, taken chargers and lost assignments (seen live: a jammed aisle) --------
+
+def _drive_all(robots, seconds, dt=0.1):
+    for _ in range(int(seconds / dt)):
+        for r in robots:
+            r.step(dt, [(o.x, o.y) for o in robots if o is not r])
+
+
+def _robot(rid, x, y, battery):
+    r = RobotModel(rid, x, y, WH, BASES)
+    r.set_battery(battery)
+    return r
+
+
+def test_idle_robots_leave_the_aisle_and_let_a_carrier_through():
+    w = WL.Warehouse()
+    r4, r16 = _robot(4, 834.0, 204.0, 84.0), _robot(16, 812.0, 218.0, 90.0)   # sealed the aisle
+    carrier = _robot(2, 818.0, 290.0, 100.0)
+    carrier.assign(TaskSpec(1, 818.0, 290.0, 1.0, kind=TRANSPORT, dx=808.0, dy=179.0, work_time=1.0))
+    _drive_all([r4, r16, carrier], 0.5)
+    assert r4.state == r16.state == IDLE              # on the way to park: still assignable
+    _drive_all([r4, r16, carrier], 60)
+    assert carrier.workload == 1                      # got through and delivered
+    assert all(r.bay in w.bays and r._at_charger() for r in (r4, r16))
+
+
+def test_low_robot_goes_to_a_free_charger_instead_of_waiting_at_a_taken_one():
+    back = [b for b in WL.Warehouse().bays if b[1] == WL.BAY_Y]
+    taken = [_robot(i, *b, 100.0) for i, b in enumerate(back[-4:], 20)]        # R7 R12 R1 R3
+    r10 = RobotModel(10, 662.0, 56.6, WH, BASES, drain_factor=1.17)
+    r10.set_battery(12.0)
+    r10._start_return()
+    for _ in range(150):
+        r10.step(0.1, [(o.x, o.y) for o in taken])
+    assert r10.bay in back[:-4]                       # the open bay 182 away, not R3's
+    assert r10.battery > 12.0
+
+
+def test_charged_idle_robot_gives_up_its_bay_to_one_that_can_reach_no_other():
+    bay = WL.Warehouse().bays[0]
+    parked = _robot(1, *bay, 100.0)
+    low = _robot(2, bay[0] - 45.0, bay[1] + 5.0, 4.0)  # enough for this bay only
+    low._start_return()
+    _drive_all([parked, low], 20)
+    assert low.bay == bay and low.battery > 4.0
+    assert parked.state == IDLE and parked.bay not in (None, bay)
+
+
+def test_outdated_broadcast_does_not_get_a_robot_a_second_task():
+    a = Allocator(WH, BASES)
+    a.update_robot(_robot(1, 500.0, 290.0, 100.0).view())
+    first = a.add_task(390.0, 400.0, 3, 1.0)
+    assert [x.task.id for x in a.plan()[0]] == [first.id]
+    a.update_robot(_robot(1, 500.0, 290.0, 100.0).view())   # sent before the task reached it
+    assert a.robots[1].current_task_id == first.id
+
+
+def test_transport_no_full_robot_can_take_is_split_instead_of_waiting_forever():
+    a = Allocator(WH, BASES)
+    a.beliefs[1] = DrainBelief(1.2, 1e-4, 10)
+    a.update_robot(_robot(1, *WL.Warehouse().bays[7], 100.0).view())       # full, but far from the pickup
+    t = a.add_task(113.0, 567.0, 1, 2.6, kind=TRANSPORT, drop=(918.0, 200.0))   # seen live as T204
+    a.plan()
+    assert t.legs > 1
+    assert a.plan()[0][0].task.root == t.id                                # and its first leg goes out
+
+
+def test_task_a_robot_never_received_is_auctioned_again():
+    a = Allocator(WH, BASES)
+    t = a.add_task(390.0, 400.0, 3, 1.0)
+    idle = _robot(1, 500.0, 290.0, 100.0)
+    a.update_robot(idle.view())
+    a.plan()                                           # the assignment message is lost
+    for _ in range(LOST_AFTER + 1):
+        a.update_robot(idle.view())
+    assert t.status == PENDING and t.assigned_to == -1
+    assert [x.task.id for x in a.plan()[0]] == [t.id]

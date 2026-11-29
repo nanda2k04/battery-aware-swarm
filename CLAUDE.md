@@ -37,7 +37,7 @@ src/battery_swarm/battery_swarm/
     dashboard_node.py           stdlib HTTP server + ROS client; JSON API
     web/index.html              single-file dashboard (vanilla JS, canvas)
 src/battery_swarm/launch/swarm.launch.py
-src/battery_swarm/test/test_core.py   62 tests (no ROS needed; the first 49 pin the open floor)
+src/battery_swarm/test/test_core.py   68 tests (no ROS needed; the first 49 pin the open floor)
 scripts/smoke_test.py, smoke.sh       end-to-end handoff test (needs the Docker image)
 scripts/compare_policies.py            ablation, 2 loads x 2 drain profiles, 95% CIs (headless, ~15 min)
 scripts/risk_calibration.py           does the risk gate keep its promise? (headless, ~5 min)
@@ -84,9 +84,10 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
   middle cross-aisle (100 tall) with 8 chargers at the rack ends (y 254), forward-pick block
   (y 340–440), front cross-aisle with 8 chargers at the rack ends (y 454), docks receiving /
   packing / shipping (y 525–595). 24 bays, **one robot per bay** (`exclusive_bays`; open floor
-  allows charging beside a taken bay). Robots keep a free bay while it stays free and detour
-  ≤150 units / half their spare battery (`_free_bay`, `BAY_SLACK`); a taken bay → wait 45 short
-  (`WAIT_RADIUS`, no energy), after 3 s (`WAIT_PATIENCE`) any reachable free bay; dock only exactly.
+  allows charging beside a taken bay). Robots take the nearest free bay their battery can reach and
+  keep it while it stays free (`_free_bay`); only if none is in reach do they wait 45 short of a
+  taken one (`WAIT_RADIUS`), whose robot gives way once charged (`_yield_bay`). **Idle robots never
+  stand in a walkway:** they drive to a free bay (`_seek_bay`) and stay assignable on the way.
   8 rack rows per block (30 wide), 9 aisles 80 wide,
   **one-way, alternating** (`AISLE_DIR`; two-way jammed at the ends and stranded robots). Routes =
   polylines through aisle ends with 20-unit approach points (`Warehouse.route/_walk`, both overall
@@ -134,6 +135,10 @@ image is `ros:humble-ros-base` (multi-arch; developed on ARM64 Apple Silicon). W
   `DEAD` if stranded (never while `CHARGING`). Idle robots under 35 % go charge; an idle robot
   away from base for `idle_charge_after` (2 s; was 10) below 80 % also goes to top up (opportunity
   charging; the open-floor tests and scripts pin 10 s, the value their results were measured with).
+- **Lost assignments (`Allocator._reconcile`):** a robot given a task counts as having it until its
+  broadcasts confirm it (an outdated "idle" broadcast used to get it several tasks); a task its
+  broadcasts don't list 60 times running (`LOST_AFTER`, ~3 s) is auctioned again. A transport that
+  even a full idle robot can't take is split into relay legs (`_try_relay`).
 - **Retry guard:** a task remembers the battery at which a robot gave it back; that robot
   is skipped until it gains 10 %. Without this, refusals loop forever (this was a real bug,
   12,000+ handoffs in a stress run; regression test exists).
@@ -236,7 +241,7 @@ Do not claim results the repo doesn't back (see "Verified" below).
 
 Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run the scripts to refresh).
 
-- 62 tests pass (code-review regressions; one robot per charger; opportunity charging; warehouse routing/one-way/snap/zones/swarm; energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
+- 68 tests pass (idle parking / charger choice / lost assignments; code-review regressions; one robot per charger; opportunity charging; warehouse routing/one-way/snap/zones/swarm; energy, task kinds/transport/set-down, robot, allocator, risk gate, finish-time
   queueing, relays, drain learning, free-bay docking, collision avoidance, headless 18-robot swarm).
 - **Risk gate keeps its promise** (`risk_calibration.py`, 5 seeds x 400 s): share of accepted
   missions ending in a low-battery give-back or death stays near or below ε for ε ≤ 0.05
@@ -258,7 +263,7 @@ Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run
     differences are within noise.
   - Battery-unaware loses 10/18 robots (default, saturated) and 18/18 (demanding).
 - Free-bay docking fix: robot deaths in 10 demanding runs 10 → 2 (inner spiral bays were walled in).
-- Smoke test PASS after every change (latest, warehouse: R18 gave back T14, R10 completed it; 18 robots seen).
+- Smoke test PASS after every change (latest, warehouse: R17 gave back T24, R12 completed it; 18 robots seen).
 - **Warehouse layout** (headless, 18 robots, 400 s): normal load 0.5 tasks/s keeps up (175–185 jobs,
   0 deaths, backlog 11–26 at the end); saturated 1.2 tasks/s ~297 jobs vs ~369 on the open floor,
   more relays (15–29) and give-backs (12–15). Robots never overlap a rack (0 of ~57k samples), stopped
@@ -282,6 +287,16 @@ Raw outputs: `docs/results/ablation.txt`, `docs/results/calibration.txt` (re-run
 - **One robot per charger** (5 seeds × 600 s): before, 4–5 % of charging robots shared a bay (charging
   beside a taken one); after, 0 % at 0.65 and 1.2 tasks/s, same jobs (1608 vs 1619; 2148 vs 2150),
   0 deaths, robots waiting for a charger ~0.3 % of the time. Live 90 s: 0 of 1,401 charger samples shared.
+- **Aisle jam (fixed).** Seen live after ~10 min on an overloaded CPU: two idle robots parked in a
+  one-way aisle and one dead in its mouth blocked it for good (981 give-backs), one robot waited at a
+  full robot's bay, one task was assigned to a robot that never had it. After the fixes, live: no
+  idle/returning robot stood off a bay longer than 0.5 s (90 s); with generation off every task was
+  finished and 18/18 robots parked within 39 s; 0 deaths, 0 shared bays. These are short checks: the
+  "0 deaths" figures above are from runs of ≤10 min. 50-min headless runs *before* this fix lost 3
+  robots in 12 runs (all while returning); not repeated since. No rerouting around a blocked aisle.
+- **CPU (8-core M1, 18 robots):** ~440 % on mains power, ~700 % with Low Power Mode, where robots waited
+  for a core 53 % of the time and updates slipped to 16 Hz; same at 1×/3×/5× because ~6,500 robot-to-robot
+  messages/s dominate, not driving logic. Judge motion on mains power.
 - The page reloads itself when the server serves a different page (`build` hash in `/api/state`):
   a tab left open across a rebuild once drew the new rack-end chargers as giant open-floor pad circles.
 - Live ROS 2 separation after free-bay docking: closest 20.4 units at 3× (contact 26), 3 of ~91k

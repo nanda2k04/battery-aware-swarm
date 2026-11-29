@@ -38,8 +38,9 @@ BAY_TAKEN = 12.0       # a bay is taken if another robot's centre is this close 
 BAY_AVOID = 8.0        # seconds to avoid a bay we got stuck trying to reach
 RETARGET_EVERY = 1.0   # seconds between re-picking a free bay while returning
 WAIT_RADIUS = 45.0     # a taken charger: wait this far from it (clear of the robot charging there)
-WAIT_PATIENCE = 3.0    # simulated seconds of waiting before trying any free bay we can still reach
 WAIT_RETARGET = 0.5    # while waiting, look for a free bay at least this often
+REACH_MARGIN = 1.0     # battery % to keep when judging whether a free bay can be reached
+YIELD_AFTER = 2.0      # an idle, charged robot gives up its bay to one waiting this long beside it
 
 
 @dataclass
@@ -110,7 +111,8 @@ class RobotModel:
         self._retarget = 0.0                        # seconds until we re-pick a free bay
         self._blocked: Dict[Point, float] = {}      # bay -> seconds we avoid it (couldn't get in)
         self._idle_time = 0.0                       # idle away from a charger, unassigned
-        self.waiting = 0.0                          # seconds spent waiting for a taken charger
+        self._crowded = 0.0                         # seconds a robot has stood waiting for our bay
+        self._seen: Sequence[Point] = ()            # neighbours at the previous step (who is standing still)
         self.phase = ''                             # WORKING: 'work', 'load' or 'unload'
         self.queued: Optional[TaskSpec] = None      # next task, claimed while busy
         self._eta0 = 0.0
@@ -200,6 +202,7 @@ class RobotModel:
             return [('released', task.id, 'insufficient_battery', None)]
         self.task = task
         self.bay = None
+        self._bay_target = None
         self.state = EXECUTING
         self.phase = ''
         self._idle_time = 0.0
@@ -213,7 +216,8 @@ class RobotModel:
         positions of every other robot; they are avoided while moving."""
         events: List[RobotEvent] = []
         self.vx = self.vy = 0.0
-        if self.state not in (EXECUTING, CARRYING, RETURNING):
+        parking = self.state == IDLE and self.energy.layout.exclusive_bays and not self._at_charger()
+        if self.state not in (EXECUTING, CARRYING, RETURNING) and not parking:
             self._last_heading = None
             self._trail.clear()
         if self.state == DEAD:
@@ -240,27 +244,8 @@ class RobotModel:
                 self._work(dt, events)
 
         if self.state == RETURNING:
-            for b in list(self._blocked):
-                self._blocked[b] -= dt
-                if self._blocked[b] <= 0:
-                    del self._blocked[b]
-            self._retarget -= dt
-            if self._hold > 0 and self._bay_target is not None:
-                self._blocked[self._bay_target] = BAY_AVOID   # walled in: try another bay
-                self._retarget = 0.0
-            if self._retarget <= 0:
-                self._bay_target = self._free_bay(neighbors)
-                self._retarget = RETARGET_EVERY
-            tgt, solo = self._bay_target, self.energy.layout.exclusive_bays
-            if solo and self._taken(tgt, neighbors) and distance(self.x, self.y, *tgt) <= WAIT_RADIUS:
-                # One robot per charger: hold short of a taken bay (no motion, no energy) and
-                # look for a free one; after a while accept any free bay we can still reach.
-                self.waiting += dt
-                self._retarget = min(self._retarget, WAIT_RETARGET)
-            elif self._goto(tgt[0], tgt[1], dt, neighbors, exact=solo):
+            if self._seek_bay(dt, neighbors):
                 self.state = CHARGING
-                self.bay = tgt
-                self.waiting = 0.0
 
         elif self.state == CHARGING:
             self._charge(dt)
@@ -272,6 +257,7 @@ class RobotModel:
                 if distance(self.x, self.y, *self.bay) > self.dock_tol:   # settle into the bay
                     self._move(self.bay[0], self.bay[1], dt, neighbors)
                 self._charge(dt)
+                self._yield_bay(dt, neighbors)
             elif self.battery < self.cfg.low_battery_return:
                 self._start_return()
             else:
@@ -280,6 +266,10 @@ class RobotModel:
                 if (self._idle_time >= self.cfg.idle_charge_after
                         and self.battery < self.cfg.resume_charge):
                     self._start_return()
+                elif self.energy.layout.exclusive_bays:
+                    # Never stand in a walkway: park in a free bay. Still IDLE, so the
+                    # allocator can hand out work on the way.
+                    self._seek_bay(dt, neighbors)
 
         if self.battery <= 0 and self.state != CHARGING:
             self._die(events)
@@ -292,38 +282,79 @@ class RobotModel:
 
     def _start_return(self) -> None:
         self._idle_time = 0.0
-        self.waiting = 0.0
-        self._bay_target, _ = self.energy.nearest_charger(self.x, self.y, self.id)
+        if not self.energy.layout.exclusive_bays:    # (a parking robot keeps the bay it is heading for)
+            self._bay_target, _ = self.energy.nearest_charger(self.x, self.y, self.id)
         self._retarget = 0.0                    # pick a free bay on the next step
         self.state = RETURNING
+
+    def _seek_bay(self, dt: float, neighbors: Sequence[Point]) -> bool:
+        """Drive to a free charging bay; True once parked in it (then `bay` is set)."""
+        for b in list(self._blocked):
+            self._blocked[b] -= dt
+            if self._blocked[b] <= 0:
+                del self._blocked[b]
+        self._retarget -= dt
+        if self._hold > 0 and self._bay_target is not None:
+            self._blocked[self._bay_target] = BAY_AVOID   # walled in: try another bay
+            self._retarget = 0.0
+        if self._retarget <= 0 or self._bay_target is None:
+            self._bay_target = self._free_bay(neighbors)
+            self._retarget = RETARGET_EVERY
+        tgt, solo = self._bay_target, self.energy.layout.exclusive_bays
+        if solo and self._taken(tgt, neighbors) and distance(self.x, self.y, *tgt) <= WAIT_RADIUS:
+            # Nothing free in reach: hold short of the taken bay (no motion, no energy),
+            # keep looking, and its robot gives way once it is charged (_yield_bay).
+            self._retarget = min(self._retarget, WAIT_RETARGET)
+            return False
+        if not self._goto(tgt[0], tgt[1], dt, neighbors, exact=solo):
+            return False
+        self.bay = tgt
+        return True
+
+    def _yield_bay(self, dt: float, neighbors: Sequence[Point]) -> None:
+        """Parked, charged and idle: free the bay for a robot standing still beside it
+        that is not in a bay itself (it is waiting), and park somewhere else."""
+        layout, seen, self._seen = self.energy.layout, self._seen, list(neighbors)
+        if not layout.exclusive_bays or self.battery < self.cfg.resume_charge:
+            return
+        waiting = any(
+            distance(*n, *self.bay) <= WAIT_RADIUS + 2.0
+            and any(distance(*n, *p) < 0.5 for p in seen)
+            and all(distance(*n, *b) > BAY_TAKEN for b in layout.bays)
+            for n in neighbors)
+        self._crowded = self._crowded + dt if waiting else 0.0
+        if self._crowded >= YIELD_AFTER:
+            self._crowded = 0.0
+            self._blocked[self.bay] = BAY_AVOID
+            self.bay = self._bay_target = None
 
     @staticmethod
     def _taken(bay: Point, neighbors: Sequence[Point]) -> bool:
         return any(distance(ox, oy, *bay) < BAY_TAKEN for ox, oy in neighbors)
 
     def _free_bay(self, neighbors: Sequence[Point]) -> Point:
-        """Any free bay will do, like a real fleet's chargers, but only one close to the
-        nearest bay by route (warehouse: any charger; open floor: at the nearest base).
-        A bay is taken if a robot sits on it; bays we recently failed to get into are
-        skipped, so inner bays walled in by charging robots are avoided. We keep our
-        current bay while it stays free: re-picking every second sent low robots chasing
-        bays across the floor until they ran out. If nothing near is free we head for the
-        nearest bay anyway (warehouse: wait short of it; open floor: charge beside it)."""
+        """Where to charge or park: the closest free bay by route, like a real fleet's
+        chargers (open floor: at the nearest base). A bay is taken if a robot sits on it;
+        bays we recently failed to get into are skipped. We keep our current bay while it
+        stays free: re-picking every second sent low robots chasing bays across the floor.
+
+        Warehouse: any free bay the battery can reach. Only if there is none do we head for
+        the nearest taken one and wait. Open floor: a free bay may be at most BAY_SLACK (and
+        half the spare battery) further than the nearest; else charge beside that one."""
         bays = self.energy.layout.bay_candidates(self.x, self.y)
         d = {p: self.energy.dist(self.x, self.y, *p) for p in bays}
         near = min(d.values())
-        # How far out of our way we may go for a free bay: at most half of what the battery
-        # has left beyond reaching the nearest one, so a low robot heads for the nearest bay
-        # (detouring to far free bays stranded robots).
         per_unit = self.cfg.energy_per_unit * self._expected_drain * self.mission_drain
-        spare = (self.battery - self.cfg.safety_floor) / per_unit - near if per_unit > 0 else BAY_SLACK
-        slack = min(BAY_SLACK, max(0.0, spare / 2.0))
-        if self.waiting >= WAIT_PATIENCE:          # waited long enough: any free bay in reach
-            slack = max(slack, 0.8 * spare)
+        if per_unit <= 0:
+            limit = float('inf')
+        elif self.energy.layout.exclusive_bays:
+            limit = (self.battery - REACH_MARGIN) / per_unit
+        else:
+            spare = (self.battery - self.cfg.safety_floor) / per_unit - near
+            limit = near + min(BAY_SLACK, max(0.0, spare / 2.0))
 
         def ok(p):
-            return (p not in self._blocked and d[p] <= near + slack
-                    and not self._taken(p, neighbors))
+            return p not in self._blocked and d[p] <= limit and not self._taken(p, neighbors)
         cur = self._bay_target
         if cur in d and ok(cur):
             return cur

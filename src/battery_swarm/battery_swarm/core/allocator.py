@@ -27,6 +27,10 @@ ASSIGNED = 'Assigned'
 COMPLETED = 'Completed'
 INFEASIBLE = 'Infeasible'
 
+# A task we gave a robot that its broadcasts don't list for this many in a row (3 s at
+# 20 Hz) is lost -- the message or the robot's report of it -- and is auctioned again.
+LOST_AFTER = 60
+
 # (kind, robot_id, task_id, text)
 AllocEvent = Tuple[str, int, int, str]
 
@@ -96,6 +100,8 @@ class Allocator:
         self.beliefs: Dict[int, DrainBelief] = {}
         self._mission_start: Dict[int, Tuple[int, float, float, float]] = {}  # rid -> (task, battery, x, y)
         self.relay_count = 0             # transports split into relay legs
+        # robot -> {task: [broadcasts in a row without it, has it ever been listed]}
+        self._given: Dict[int, Dict[int, list]] = {}
 
     # -- inputs ---------------------------------------------------------
 
@@ -131,6 +137,30 @@ class Allocator:
         t = self.tasks.get(view.current_task_id)
         if t is not None and t.status == QUEUED and t.assigned_to == view.id:
             t.status = ASSIGNED                  # the robot has started its queued task
+        self._reconcile(view)
+
+    def _reconcile(self, view: RobotView) -> None:
+        """Compare what we gave this robot with what it says it has. Until a new assignment
+        shows up, keep treating the robot as having it (its broadcast was sent before the
+        assignment arrived; believing it handed the same robot several tasks). A task that
+        stays missing is put back up for auction instead of waiting forever."""
+        given = self._given.get(view.id, {})
+        for tid, rec in list(given.items()):
+            t = self.tasks[tid]
+            if t.assigned_to != view.id or t.status not in (ASSIGNED, QUEUED):
+                del given[tid]                   # finished, given back, or re-assigned
+            elif tid in (view.current_task_id, view.queued_task_id):
+                rec[0], rec[1] = 0, True
+            else:
+                rec[0] += 1
+                if rec[0] > LOST_AFTER:
+                    del given[tid]
+                    t.status, t.assigned_to = PENDING, -1
+                elif not rec[1]:
+                    if t.status == QUEUED:
+                        view.queued_task_id = tid
+                    elif view.state == IDLE:
+                        view.state, view.current_task_id = EXECUTING, tid
 
     def on_completed(self, robot_id: int, task_id: int) -> None:
         t = self.tasks.get(task_id)
@@ -191,6 +221,16 @@ class Allocator:
                    for a, b in zip(pts, pts[1:])):
                 return pts[1:-1]
         return None
+
+    def _try_relay(self, task: TaskRecord, events: List[AllocEvent]) -> bool:
+        """Split a transport into relay legs if that makes it possible."""
+        relays = self._relay_points(task)
+        if not relays:
+            return False
+        self._split(task, relays)
+        events.append(('relay', -1, task.id, f'{kind_of(task.kind).label} T{task.id} too long for one '
+                                             f'robot: split into {len(relays) + 1} relay legs'))
+        return True
 
     def _split(self, task: TaskRecord, relays: List[Point]) -> None:
         """Turn `task` into leg 1 and append the remaining legs, each one BLOCKED
@@ -286,13 +326,7 @@ class Allocator:
 
         for task in pending:
             if not self.energy.is_serviceable(task.x, task.y, task.work_cost, task.drop):
-                relays = self._relay_points(task)
-                if relays:
-                    self._split(task, relays)
-                    events.append(('relay', -1, task.id,
-                                   f'{kind_of(task.kind).label} T{task.id} too long for one robot: '
-                                   f'split into {len(relays) + 1} relay legs'))
-                else:
+                if not self._try_relay(task, events):
                     task.status = INFEASIBLE
                     events.append(('infeasible', -1, task.id,
                                    f'{kind_of(task.kind).label} T{task.id} needs more energy than any robot can spare'))
@@ -308,6 +342,9 @@ class Allocator:
 
             label = kind_of(task.kind).label
             if best is None:
+                if any(r.battery >= self.cfg.battery_max - 1.0 for r in idle) and task.legs == 1 \
+                        and self._try_relay(task, events):
+                    continue                     # a full robot can't: waiting won't help, splitting will
                 if idle and not task.deferred:
                     task.deferred = True
                     events.append(('deferred', -1, task.id,
@@ -318,6 +355,7 @@ class Allocator:
             task.est_energy = best_need
             task.deferred = False
             assignments.append(Assignment(best.id, task))
+            self._given.setdefault(best.id, {})[task.id] = [0, False]
             if best in idle:
                 idle.remove(best)
                 best.state = EXECUTING
