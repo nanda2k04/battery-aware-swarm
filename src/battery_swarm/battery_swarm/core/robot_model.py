@@ -15,8 +15,9 @@ import random
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .config import SwarmConfig
-from .energy import EnergyModel
+from .energy import EnergyModel, charge_rate
 from .layout import Point, distance
+from .tasks import can_do
 
 IDLE = 'IDLE'
 EXECUTING = 'EXECUTING'
@@ -97,6 +98,7 @@ class RobotModel:
         # advance: drawn when a task is accepted, it lasts until the next assignment.
         self._rng = rng or random.Random(robot_id)
         self.mission_drain = 1.0
+        self.eco = False                            # ECO mode: slower, less driving energy (eco_mode)
         self._clock = 0.0                           # simulated time (fleet-wide drain factor)
         # External mode (a real robot, or Gazebo standing in for one): navigation (Nav2) drives
         # and the BMS reports the battery. _goto/_move only *request* `nav_goal` = (point, dock?);
@@ -108,6 +110,7 @@ class RobotModel:
         self._nav_done: Optional[Point] = None
         self._nav_fails = 0
         self._nav_remaining: Optional[float] = None     # path length left to _nav_last (map units)
+        self.nav_restart = False                    # stalled: the backend cancels and resends the goal
         self.battery = cfg.battery_max
         self.state = IDLE
         self.task: Optional[TaskSpec] = None
@@ -178,7 +181,7 @@ class RobotModel:
         t = self.task
         if t is None:
             return 0.0
-        v = self.cfg.speed
+        v = self._speed
         stage = self._stage_time()
         dist = self.energy.dist
         carry = dist(t.x, t.y, *t.drop) / v if t.drop else 0.0
@@ -211,6 +214,8 @@ class RobotModel:
         checks it can afford the rest of its current task *and* the next one."""
         if self.energy.layout.is_closed((task.x, task.y)) or (task.drop and self.energy.layout.is_closed(task.drop)):
             return [('released', task.id, 'aisle_closed', None)]
+        if not can_do(self.id, task.kind, self.cfg.typed_fleet > 0):
+            return [('released', task.id, 'wrong_tool', None)]
         if self.state in (EXECUTING, WORKING, CARRYING) and self.cfg.queue_ahead > 0 \
                 and self.queued is None and self.task is not None:
             end = self.task.drop or (self.task.x, self.task.y)
@@ -229,6 +234,7 @@ class RobotModel:
         self.bay = None
         self._bay_target = None
         self.state = EXECUTING
+        self.eco = False
         self.phase = ''
         self._idle_time = 0.0
         self._eta0 = self.eta()
@@ -261,8 +267,13 @@ class RobotModel:
         if self.battery <= 0 and self.state != CHARGING:   # on a charger is not stranded
             return self._die(events)
 
-        self._watch_for_jams(dt, neighbors)
+        stalled = self._watch_for_jams(dt, neighbors)
         self.energy.layout.set_blocked([*dead, *self._jams])
+        if stalled and self.external and self._nav_last is not None:
+            # Nav2 retries its recoveries forever in a gridlock and never fails the goal:
+            # count the stall as a failure and have the backend resend it around the jam.
+            self.nav_restart = True
+            events.extend(self.nav_failed(self._nav_last))
         if self.state in (EXECUTING, WORKING, CARRYING):
             t = self.task
             if self._cut_off():
@@ -287,6 +298,7 @@ class RobotModel:
         if self.state == RETURNING:
             if self._seek_bay(dt, neighbors):
                 self.state = CHARGING
+                self.eco = False
 
         elif self.state == CHARGING:
             self._charge(dt)
@@ -343,14 +355,15 @@ class RobotModel:
             return not layout.reachable(here, (t.x, t.y)) or (t.drop is not None and layout.is_closed(t.drop))
         return self.state == CARRYING and not layout.reachable(here, t.drop)
 
-    def _watch_for_jams(self, dt: float, neighbors: Sequence[Point]) -> None:
+    def _watch_for_jams(self, dt: float, neighbors: Sequence[Point]) -> bool:
         """Failsafe for anything that stops us without being a known dead robot: after a
-        while without getting closer, avoid the spot just ahead on our route for a while."""
+        while without getting closer, avoid the spot just ahead on our route for a while.
+        True when that just happened."""
         self._jams = {p: t - dt for p, t in self._jams.items() if t > dt}
         target = self._target()
         if target is None or (target == self._bay_target and self._taken(target, neighbors)):
             self._progress = (None, 0.0, 0.0)        # not driving, or waiting for a charger
-            return
+            return False
         goal, best, since = self._progress
         d = self.energy.dist(self.x, self.y, *target)
         if target != goal or d < best - 10.0:
@@ -361,6 +374,8 @@ class RobotModel:
             ahead = self.energy.layout.point_along((self.x, self.y), target, min(1.0, STUCK_AHEAD / max(d, 1.0)))
             self._jams[ahead] = STUCK_FORGET
             self._progress = (None, 0.0, 0.0)
+            return True
+        return False
 
     def _seek_bay(self, dt: float, neighbors: Sequence[Point]) -> bool:
         """Drive to a free charging bay; True once parked in it (then `bay` is set)."""
@@ -457,7 +472,7 @@ class RobotModel:
     def _charge(self, dt: float) -> None:
         if self.external:
             return                               # the charger charges; the BMS tells us how much
-        self.battery = min(self.cfg.battery_max, self.battery + self.cfg.charge_rate * dt)
+        self.battery = min(self.cfg.battery_max, self.battery + charge_rate(self.cfg, self.battery) * dt)
 
     # -- external navigation (Nav2) and energy (BMS) ------------------------
 
@@ -518,7 +533,7 @@ class RobotModel:
         if self._arrived(tx, ty, neighbors, exact):
             return True
         wps = self.energy.layout.route((self.x, self.y), (tx, ty))
-        skip = max(2.5, 0.5 * self.cfg.speed * dt)     # round corners instead of stopping on them
+        skip = max(2.5, 0.5 * self._speed * dt)     # round corners instead of stopping on them
         # Drop waypoints we are on, or already past (no farther from the next one than they
         # are): recomputing the route must never send us back to an approach point.
         while len(wps) > 1 and (distance(self.x, self.y, *wps[0]) <= skip
@@ -549,7 +564,7 @@ class RobotModel:
         ms, ar = self.min_separation, self.cfg.avoid_radius
         soft = ms * self.cfg.clearance_margin   # comfort margin around other robots
         goal = math.atan2(ty - self.y, tx - self.x)
-        step = min(self.cfg.speed * dt, d)
+        step = min(self._speed * dt, d)
 
         def crowd(nd: float) -> float:          # 0 far away .. 1 at contact
             return min(3.0, max(0.0, (ar - nd) / max(ar - ms, 1.0)))
@@ -611,7 +626,7 @@ class RobotModel:
         moved = distance(self.x, self.y, nx_, ny_)
         self.vx, self.vy = (nx_ - self.x) / dt, (ny_ - self.y) / dt
         self.x, self.y = nx_, ny_
-        self._spend(self.energy.travel(moved))
+        self._spend(self.energy.travel(moved) * (self.cfg.eco_drain if self.eco else 1.0))
 
     def _work(self, dt: float, events: List[RobotEvent]) -> None:
         slice_ = min(dt, self.work_left)
@@ -633,8 +648,40 @@ class RobotModel:
                 events.extend(self.assign(nxt))
 
     def _must_abort(self) -> bool:
-        """Re-evaluate the cost of the *remaining* mission with our own drain."""
-        return self.battery - self._remaining() * self._expected_drain < self.cfg.safety_floor
+        """Re-evaluate the cost of the *remaining* mission with our own drain. With eco_mode,
+        a robot that can't finish at normal speed first tries ECO (slower, less driving
+        energy) and gives the task back only if even that would end below the floor."""
+        c = self.cfg
+        remaining = self._remaining()
+        if self.eco:
+            work = self._work_energy_left()
+            remaining = work + (remaining - work) * c.eco_drain
+        if self.battery - remaining * self._expected_drain >= c.safety_floor:
+            return False
+        if c.eco_mode <= 0 or self.eco or self.external:   # Nav2 sets its own speed: no ECO there
+            return True
+        work = self._work_energy_left()
+        eco = work + (remaining - work) * c.eco_drain
+        if self.battery - eco * self._expected_drain < c.safety_floor:
+            return True
+        self.eco = True                          # stays on until the next task or charger
+        return False
+
+    def _work_energy_left(self) -> float:
+        """Nominal work (not driving) energy left in the current task."""
+        t = self.task
+        stage_e = self._stage_energy()
+        if self.state == EXECUTING:
+            return t.work_cost
+        if self.state == CARRYING:
+            return stage_e
+        stage = self._stage_time()
+        left = stage_e * self.work_left / stage if stage > 0 else 0.0
+        return left + (stage_e if self.phase == 'load' else 0.0)
+
+    @property
+    def _speed(self) -> float:
+        return self.cfg.speed * (self.cfg.eco_speed if self.eco else 1.0)
 
     def _remaining(self, with_return: bool = True) -> float:
         """Nominal energy left in the current task (optionally plus the trip home)."""

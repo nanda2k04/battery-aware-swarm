@@ -41,6 +41,15 @@ class SwarmConfig:
     drain_aging: float = 0.0          # battery wear: each accepted mission makes the drain x(1 + aging)
     drain_common_amp: float = 0.0     # fleet-wide factor 1 + amp*sin(2 pi t / period), same for every
     drain_common_period: float = 300.0  # robot at time t (correlated drain, e.g. a hot spell)
+    # Realism options (all off by default so the measured results stay reproducible):
+    typed_fleet: float = 0.0          # 1: robots carry one tool (gripper / fork / vision, fixed mix by id)
+                                      # and only take task kinds that need it (`tasks.TOOL_FOR`)
+    charge_taper: float = 0.0         # 1: charging slows linearly above 80 % (CC-CV), to 20 % of the rate at full
+    eco_mode: float = 0.0             # 1: a robot that would give its task back for low battery first
+                                      # slows down to save energy if that lets it finish (robot-side only;
+                                      # the allocator gate still plans at normal speed)
+    eco_speed: float = 0.78           # ECO: speed x this ...
+    eco_drain: float = 0.75           # ... and driving energy x this (assumed, not measured; work energy unchanged)
     dock_allowance: float = 100.0     # chance rule: map units of manoeuvring budgeted to get
                                       # into a bay past robots parked at a busy base
     learn_drain: float = 1.0          # 1: learn each robot's drain online and use it in the risk gate

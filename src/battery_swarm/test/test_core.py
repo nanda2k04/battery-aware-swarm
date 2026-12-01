@@ -1179,3 +1179,128 @@ def test_nav2_remaining_path_feeds_the_abort_check():
     r.nav_feedback(r.nav_goal[0], 3000.0)                       # a huge detour
     ev = r.step(0.1)
     assert ev and ev[0][:3] == ('released', 5, 'low_battery')
+
+
+# --- realism options: typed fleet, charge taper, ECO mode ---------------------
+
+from battery_swarm.core.energy import charge_rate  # noqa: E402
+from battery_swarm.core.tasks import TOOL_FOR, can_do, robot_tool  # noqa: E402
+
+TYPED = SwarmConfig(typed_fleet=1.0)
+
+
+def test_typed_fleet_mix_and_untyped_robots_do_everything():
+    assert [robot_tool(i, True) for i in range(1, 7)] == ['gripper', 'fork', 'gripper', 'fork', 'gripper', 'vision']
+    assert robot_tool(7, True) == 'gripper' and robot_tool(6, False) == ''
+    assert all(can_do(i, k, False) for i in range(1, 7) for k in KINDS)
+    assert can_do(6, SCAN, True) and not can_do(1, SCAN, True) and can_do(2, TRANSPORT, True)
+
+
+def test_typed_fleet_scan_goes_to_the_vision_robot_even_if_farther():
+    near = RobotModel(1, 110, 300, TYPED)        # gripper, next to the task
+    far = RobotModel(6, 600, 300, TYPED)         # vision, far away
+    a = Allocator(TYPED)
+    for r in (near, far):
+        a.update_robot(r.view())
+    a.add_task(300, 300, 1, 3.0, kind=SCAN)
+    assignments, _ = a.plan()
+    assert [x.robot_id for x in assignments] == [6]
+
+
+def test_typed_fleet_task_waits_for_a_robot_with_the_right_tool():
+    a = Allocator(TYPED)
+    a.update_robot(RobotModel(1, 110, 300, TYPED).view())   # gripper only
+    t = a.add_task(300, 300, 1, 3.0, kind=SCAN)
+    assignments, events = a.plan()
+    assert assignments == [] and t.status == PENDING
+    assert any(e[0] == 'deferred' and 'vision' in e[3] for e in events)
+
+
+def test_robot_refuses_a_task_its_tool_cannot_do():
+    r = RobotModel(1, 100, 300, TYPED)           # gripper
+    assert r.assign(TaskSpec(1, 300, 300, 3.0, kind=SCAN)) == [('released', 1, 'wrong_tool', None)]
+    assert r.state == IDLE
+
+
+def test_charge_taper_slows_charging_above_80_percent():
+    c = SwarmConfig(charge_taper=1.0)
+    assert charge_rate(c, 50.0) == c.charge_rate == charge_rate(CFG, 95.0)
+    assert abs(charge_rate(c, 90.0) - 0.5 * c.charge_rate) < 1e-9
+    assert abs(charge_rate(c, 100.0) - 0.2 * c.charge_rate) < 1e-9
+
+    def time_to_full(cfg):
+        r = RobotModel(1, *W.bays[0], cfg)
+        r.set_battery(80.0)
+        t = 0.0
+        while r.battery < 99.9 and t < 100:
+            r.step(0.1); t += 0.1
+        return t
+    assert time_to_full(c) > 2 * time_to_full(CFG)
+
+
+def _tight_robot(cfg):
+    """A robot 2 s into a task whose battery is just short of finishing at normal speed
+    but enough at ECO speed."""
+    r = RobotModel(1, 100, 300, cfg)
+    r.assign(TaskSpec(7, 400, 100, 4.0))
+    run(r, 2)
+    rem, work = r._remaining(), r._work_energy_left()
+    cruise = rem * r._expected_drain
+    eco = (work + (rem - work) * cfg.eco_drain) * r._expected_drain
+    r.set_battery(cfg.safety_floor + (cruise + eco) / 2)
+    return r
+
+
+def test_eco_mode_finishes_a_task_that_would_otherwise_be_given_back():
+    off = _tight_robot(CFG)
+    assert off.step(0.1) == [('released', 7, 'low_battery', None)]
+
+    eco_cfg = SwarmConfig(eco_mode=1.0)
+    r = _tight_robot(eco_cfg)
+    assert r.step(0.1) == [] and r.eco
+    assert r._speed == eco_cfg.speed * eco_cfg.eco_speed
+    ev = run(r, 60)
+    assert ('completed', 7, '', None) in ev and r.state != DEAD
+    assert not any(e[0] == 'released' for e in ev)
+
+
+def test_eco_mode_still_gives_back_when_even_eco_cannot_finish():
+    r = RobotModel(1, 100, 300, SwarmConfig(eco_mode=1.0))
+    r.assign(TaskSpec(7, 400, 100, 4.0))
+    run(r, 2)
+    r.set_battery(6.0)
+    assert r.step(0.1) == [('released', 7, 'low_battery', None)] and not r.eco
+
+
+def test_eco_mode_is_off_for_external_navigation():
+    r = RobotModel(1, 100, 300, SwarmConfig(eco_mode=1.0))
+    r.external = True
+    r.assign(TaskSpec(7, 400, 100, 4.0))
+    rem, work = r._remaining(), r._work_energy_left()
+    r.set_battery(5.0 + (rem + work + (rem - work) * 0.75) / 2 * r._expected_drain)
+    assert r.step(0.1)[0][:3] == ('released', 7, 'low_battery') and not r.eco
+
+
+def test_swarm_with_typed_fleet_taper_and_eco_runs_cleanly():
+    cfg = SwarmConfig(typed_fleet=1.0, charge_taper=1.0, eco_mode=1.0)
+    stats, alloc = simulate(seconds=300, cfg=cfg)
+    assert stats['completed'] > 50 and stats['dead'] == 0
+    done = [t for t in alloc.tasks.values() if t.status == COMPLETED]
+    assert done and all(robot_tool(t.assigned_to, True) == TOOL_FOR[t.kind] for t in done)
+
+
+def test_external_robot_stuck_in_a_gridlock_resends_then_gives_the_task_back():
+    # Nav2 can retry its recoveries forever without failing the goal: no progress for
+    # STUCK_AFTER counts as a navigation failure (goal resent), NAV_GIVE_UP of them -> give back.
+    from battery_swarm.core.robot_model import NAV_GIVE_UP, STUCK_AFTER
+    r = _ext_robot()
+    r.assign(TaskSpec(4, 800, 80, 2.0, 1, PICK))
+    events, restarts = [], 0
+    for _ in range(int((NAV_GIVE_UP * STUCK_AFTER + 5) / 0.1)):
+        events += r.step(0.1)                    # navigation never moves the robot
+        if r.nav_restart:
+            restarts += 1
+            r.nav_restart = False                # the backend cancels and resends
+    assert restarts == NAV_GIVE_UP
+    assert ('released', 4, 'unreachable', None) in events and r.state != EXECUTING
+

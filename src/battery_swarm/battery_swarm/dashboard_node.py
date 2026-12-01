@@ -22,9 +22,10 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import Float64, Int32
 from std_srvs.srv import SetBool
 
-from battery_swarm.core.config import SwarmConfig, clamp_speed
+from battery_swarm.core.config import clamp_speed
 from battery_swarm.core.layout import Warehouse
-from battery_swarm.core.tasks import KINDS
+from battery_swarm.core.tasks import KINDS, robot_tool
+from battery_swarm.ros_params import load_config
 from swarm_interfaces.msg import BatteryOverride, SwarmEvent, SwarmState
 from swarm_interfaces.srv import AddTask
 
@@ -55,7 +56,8 @@ class DashboardNode(Node):
         self.kinds = [dict(name=k.name, label=k.label, work_time=k.work_time,
                            two_point=k.two_point, energy=list(k.work_energy))
                       for k in KINDS.values()]
-        c = SwarmConfig()   # the shared defaults the robot and allocator nodes run with
+        c = load_config(self)   # the same SwarmConfig values the robot and allocator nodes run with
+        self.typed = c.typed_fleet > 0
         self.limits = dict(low=c.low_battery_return, reserve=c.reserve, floor=c.safety_floor,
                            resume=c.resume_charge, prior=1.0 + c.drain_variance / 2.0)
 
@@ -76,7 +78,7 @@ class DashboardNode(Node):
                             state=r.state, workload=r.workload, task=r.current_task_id,
                             carrying=r.carrying, eta=round(r.eta, 1),
                             progress=round(r.progress, 3), kind=r.task_kind,
-                            next=r.queued_task_id, drain=round(r.true_drain, 3),
+                            next=r.queued_task_id, drain=round(r.true_drain, 3), tool=robot_tool(r.id, self.typed),
                             drain_est=round(r.drain_est, 3), drain_n=r.drain_n) for r in m.robots],
             'tasks': [dict(id=t.id, x=round(t.x, 1), y=round(t.y, 1), priority=t.priority,
                            status=t.status, work_cost=round(t.work_cost, 1),

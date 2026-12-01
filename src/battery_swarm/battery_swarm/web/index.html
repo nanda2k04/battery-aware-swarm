@@ -484,7 +484,7 @@ function render(){
   document.querySelectorAll('#speed button').forEach(b => b.classList.toggle('on', +b.dataset.s === st.speed));
   // robots table
   const rows = R.slice().sort((a, b) => sortMode === 'att' ? (att(a) - att(b) || a.battery - b.battery || a.id - b.id) : a.id - b.id);
-  sync($('robots'), rows, r => r.id, r => `<td><span class="st">${stDot(r.state)}<b>R${r.id}</b></span></td>
+  sync($('robots'), rows, r => r.id, r => `<td><span class="st">${stDot(r.state)}<b>R${r.id}</b>${r.tool ? ` <span class="sub" title="tool: ${r.tool}">${r.tool[0].toUpperCase()}</span>` : ''}</span></td>
     <td>${STATE_LABEL[r.state] || r.state}</td><td class="num ${battCls(r.battery)}">${r.battery.toFixed(0)}%</td><td>${bullet(r.battery)}</td>
     <td>${r.state === 'DEAD' ? '<button class="pu" title="Collected by a worker: continue from a free charger">Picked up</button>' : r.task > 0 ? `<span class="k-glyph">${KG[r.kind] || ''}</span> T${r.task}` + (r.next > 0 ? ` <span class="sub">→ T${r.next}</span>` : '') : '<span class="sub">–</span>'}</td>
     <td>${r.task > 0 ? `<span class="pb"><i style="width:${(r.progress * 100).toFixed(0)}%"></i></span>` : ''}</td>

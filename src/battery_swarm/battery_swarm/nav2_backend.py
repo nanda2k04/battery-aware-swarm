@@ -79,6 +79,11 @@ class Nav2Backend:
     def drive(self):
         """Keep Nav2 doing what the robot model asks for, one request at a time."""
         want = self.model.nav_goal
+        if self.model.nav_restart:                        # stalled (gridlock): drop the stuck goal,
+            self.model.nav_restart = False                # resend along a route around the jam
+            if self.kind in ('nav', 'dock'):
+                self._cancel()
+                self.retry_at = self._now() + RETRY_AFTER
         if want is None:
             if self.sent is not None and self.kind == 'nav':
                 self._cancel()

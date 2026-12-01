@@ -1,7 +1,8 @@
 """Task kinds. Pure logic, no ROS.
 
-Robots are type-agnostic (any robot can do any task, like the identical drive
-units of a goods-to-person warehouse). What differs is the *task*: how long it
+By default robots are type-agnostic (any robot can do any task, like the identical
+drive units of a goods-to-person warehouse); `typed_fleet` gives each one a tool
+(see `TOOL_FOR`). What differs is the *task*: how long it
 ties a robot up, how much battery the work itself uses, and whether it moves a
 load from a pickup point to a drop-off point (travel while loaded drains more,
 see `SwarmConfig.loaded_drain`). Where tasks appear is up to the floor layout
@@ -35,6 +36,23 @@ KINDS: Dict[str, TaskKind] = {k.name: k for k in (
 )}
 
 MIN_TRANSPORT = 150.0   # a generated drop-off is at least this far from its pickup
+
+# Typed fleet (`SwarmConfig.typed_fleet`): each robot carries one tool and each task kind
+# needs one. The fleet mix repeats by robot id and roughly matches the task mix
+# (gripper 50 % of robots for picks + restocks 50 %, fork 33 % for transports 35 %,
+# vision 17 % for scans 15 %).
+GRIPPER, FORK, VISION = 'gripper', 'fork', 'vision'
+TOOL_FOR = {PICK: GRIPPER, RESTOCK: GRIPPER, TRANSPORT: FORK, SCAN: VISION}
+FLEET_MIX = (GRIPPER, FORK, GRIPPER, FORK, GRIPPER, VISION)
+
+
+def robot_tool(robot_id: int, typed: bool) -> str:
+    """The tool robot `robot_id` carries ('' in an untyped fleet: it can do everything)."""
+    return FLEET_MIX[(robot_id - 1) % len(FLEET_MIX)] if typed else ''
+
+
+def can_do(robot_id: int, kind: Optional[str], typed: bool) -> bool:
+    return not typed or TOOL_FOR[kind_of(kind).name] == robot_tool(robot_id, True)
 
 
 def kind_of(name: Optional[str]) -> TaskKind:

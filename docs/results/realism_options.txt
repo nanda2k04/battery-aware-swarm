@@ -1,0 +1,17 @@
+18 robots, warehouse floor, 5 seeds, mean +- 95% CI
+
+profile default
+arm              jobs sat  handoffs sat      jobs norm  service s  lost  bad end %  mean p %
+default      342.2 +-14.2          13.4   189.6 +-10.3       16.9   0.2      0.88%    0.102%
++typed       329.4 +- 7.2           4.8   180.0 +-10.3       22.3   0.0      0.82%    0.034%
++taper       339.0 +-25.9          13.8   190.8 +-12.0       16.9   0.2      1.61%    0.086%
++eco         340.0 +-18.7           8.6   189.8 +-10.7       16.8   0.3      0.22%    0.098%
+all three    325.4 +- 6.4           1.4   179.6 +- 9.2       22.7   0.0      0.00%    0.030%
+
+profile spiky-dem
+arm              jobs sat  handoffs sat      jobs norm  service s  lost  bad end %  mean p %
+default      263.6 +-15.3           5.0   148.6 +- 7.7       31.3   0.9      0.95%    3.127%
++typed       246.2 +-10.7           5.2   145.2 +- 6.5       32.3   0.8      1.21%    2.728%
++taper       256.8 +-19.8           6.0   150.2 +- 5.4       28.2   1.0      1.56%    3.126%
++eco         263.6 +-11.1           1.6   147.4 +-10.7       31.2   1.4      0.27%    3.007%
+all three    247.0 +-18.8           2.2   140.8 +-10.7       33.6   0.6      0.43%    2.803%

@@ -7,6 +7,18 @@ from .config import SwarmConfig
 from .layout import Point, Warehouse
 
 
+TAPER_FROM = 80.0     # charge_taper: constant current up to this state of charge ...
+TAPER_MIN = 0.2       # ... then the rate falls linearly to this share of it at full
+
+
+def charge_rate(cfg: SwarmConfig, battery: float) -> float:
+    """Battery % per second a charger adds at this state of charge."""
+    if cfg.charge_taper <= 0 or battery <= TAPER_FROM:
+        return cfg.charge_rate
+    share = (cfg.battery_max - battery) / (cfg.battery_max - TAPER_FROM)
+    return cfg.charge_rate * max(TAPER_MIN, share)
+
+
 class EnergyModel:
     """Nominal (estimated) energy cost of moving and working."""
 

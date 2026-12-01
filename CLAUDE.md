@@ -72,8 +72,15 @@ Read `docs/ARCHITECTURE.md` first. In short:
   - Use one TF tree per robot.
   - 8 ms physics keeps `/clock` cheap for the Python nodes.
   - The spawner may log "Failed to activate" when the controller is already active; that's harmless.
+- **Realism options** (from the soms191005 WMS fork; all off by default, seeded runs identical to before):
+  - `typed_fleet`: tools by id (`tasks.FLEET_MIX`) and the tool each kind needs (`TOOL_FOR`); the allocator skips robots with the wrong tool, and robots refuse with `wrong_tool`. The dashboard shows each robot's tool letter.
+  - `charge_taper`: `energy.charge_rate`, shared by `RobotModel` and the Gazebo BMS.
+  - `eco_mode`: in `RobotModel._must_abort`, a robot that can't finish slows down (`eco_speed`, `eco_drain`) before giving back. Robot-side only, and off for Nav2 robots.
+  - Results: `scripts/realism_options.py` → `docs/results/realism_options.txt` (ECO: fewer give-backs, same jobs; taper: more bad ends; typed: about 4 % fewer jobs).
+  - `SWARM_PARAMS=typed_fleet=1,... scripts/smoke.sh` runs the live smoke test with options.
+- **Nav2 gridlock (fixed):** Nav2 never fails a goal in a gridlock, so in Nav2 mode a 25 s stall (`_watch_for_jams`) counts as a navigation failure. `nav_restart` makes the backend resend the goal around the jam, and 3 stalls give the task back as `unreachable` (see ARCHITECTURE.md).
 - **Checks:**
-  - `python3 scripts/smoke_test.py 6` against the Gazebo fleet: PASS
+  - `python3 scripts/smoke_test.py 6` against the Gazebo fleet: PASS (after the gridlock fix, with taper + ECO). The 10-minute run never froze, but stalls are frequent under CPU saturation; the BMS and dock-detector emulators use about 250 % CPU
   - `scripts/gazebo_experiment.py`: Gaussian vs conformal with spikes
   - `scripts/risk_calibration.py`: the warehouse fair test, `docs/results/calibration_conformal.txt`
 

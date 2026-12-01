@@ -17,7 +17,7 @@ drain stress tests, engineering pieces and a real-robot Gazebo stack added on to
 ```
 
 - **`core/`: pure Python, no ROS.** Allocator, robot state machine, energy and risk gate, warehouse
-  layout and routing. Everything is tested here (94 tests, no ROS needed, run by CI).
+  layout and routing. Everything is tested here (103 tests, no ROS needed, run by CI).
 - **The robot agent is the same on a real robot and in Gazebo.** With `backend:=nav2` it uses only:
   - pose from TF `map → robot_N/base_footprint` (AMCL + EKF; never ground truth)
   - battery from `robot_N/battery_state` (`sensor_msgs/BatteryState`)
@@ -65,7 +65,38 @@ Middleware: **Cyclone DDS** (set by the launch), with a raised participant limit
 | Waypoints from the layout route | One-way aisles are a traffic rule, like Open-RMF's traffic graph; Nav2 drives between waypoints |
 | Dock detection for the last metre | AMCL (~10 cm) is not precise enough for charging contacts (~5 cm), on real robots either |
 | Direction-aware collision monitor | A robot parked nose-in at a charger must still be able to back out |
+| Realism options off by default (`typed_fleet`, `charge_taper`, `eco_mode`) | Ideas taken from the soms191005 WMS fork, kept off so every published result is unchanged (checked: identical seeded runs). Measured in `docs/results/realism_options.txt` |
+| ECO is robot-side only | The allocator gate still plans at normal speed, so ECO can only make a mission cheaper than promised. The fork's version (admit at 90 % of the estimate) weakened the gate |
 | Per-robot TF, Cyclone DDS | With one shared `/tf` every listener processes every robot; Fast DDS dropped lifecycle replies at this scale |
+
+## Realism options (measured, `scripts/realism_options.py`, 18 robots, 5 seeds)
+
+| Option | Effect |
+|---|---|
+| `typed_fleet` (gripper / fork / vision, fixed mix by id) | About 4 % fewer jobs at saturation (342 → 329), normal-load service 16.9 → 22.3 s: the cost of specialisation. Every completed task was done by a robot with the right tool |
+| `charge_taper` (slower above 80 %) | Jobs unchanged within noise, but bad ends 0.88 → 1.61 % (default) and 0.95 → 1.56 % (spiky + demanding): robots start more missions with less spare battery, and the gate covers drain noise, not detours |
+| `eco_mode` (0.78× speed, 0.75× driving energy, assumed) | Give-backs 13.4 → 8.6 (default), 5.0 → 1.6 (spiky + demanding); bad ends 0.88 → 0.22 % and 0.95 → 0.27 %; jobs unchanged. Robots lost: 15 vs 18 in 20 runs, all while returning with ECO off (the existing return-trip deaths under the harsh profile) |
+
+ECO's energy saving is an assumption carried over from the fork, not a measurement; slower driving saves less on a real AMR,
+where electronics draw power per second. ECO is off for Nav2 robots (`backend:=nav2`), which set their own speed.
+
+## Nav2 gridlock (fixed)
+
+With 6 robots in the middle cross-aisle, Nav2 gridlocked: each robot's local planner treated the others as obstacles,
+the navigator kept retrying recoveries and never reported failure, so the robot agent never gave the task back
+(`NAV_GIVE_UP` counted only failures). Seen once after about 5 minutes on an overloaded machine (load 32 on 24 threads);
+the whole fleet stopped.
+
+Fix: in Nav2 mode the core's existing stall detector (`_watch_for_jams`: no closer to the target for `STUCK_AFTER`
+25 s) now counts as a navigation failure. The robot model sets `nav_restart`; the backend cancels the stuck goal and
+resends it along a route around the jam. After `NAV_GIVE_UP` (3) stalls a task is given back as `unreachable`, and a
+robot heading for a charger picks another bay. The built-in kinematic simulation is unchanged.
+
+Checked (6 robots, taper + ECO, 10 min headless, December 2026): the fleet never froze. The longest any robot stood
+still on a task was 90 s (three stalls, then the give-back). 42 jobs in 10 min, against 24 and then a full stop
+before the fix. Smoke test PASS. Still open: stalls remain frequent (9 `unreachable` give-backs among the last 60
+events; give-backs climbed to 54 by about 12 min) on a CPU-saturated machine (load 40 on 24 threads). The BMS and
+dock-detector emulators alone used about 250 % CPU, which likely starves Nav2's control loop.
 
 ## Not modelled (be honest about it)
 

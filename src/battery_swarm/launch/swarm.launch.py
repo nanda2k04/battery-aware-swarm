@@ -23,7 +23,7 @@ def _build(context, *_):
              parameters=[{'auto_gen': auto, 'auto_gen_rate': rate,
                           'state_file': LaunchConfiguration('state_file').perform(context), **over}]),
         Node(package='battery_swarm', executable='dashboard_node', name='dashboard',
-             output='screen', parameters=[{'port': port, 'sim_speed': speed}]),
+             output='screen', parameters=[{'port': port, 'sim_speed': speed, **over}]),
     ]
     # Each robot starts parked in a charging bay (alternating between the charger rows).
     for i in range(n):

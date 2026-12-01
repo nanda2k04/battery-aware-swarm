@@ -22,7 +22,7 @@ from .config import SwarmConfig
 from .energy import EnergyModel
 from .layout import Point
 from .robot_model import CARRYING, DEAD, EXECUTING, IDLE, RETURNING, WORKING, RobotView
-from .tasks import kind_of
+from .tasks import TOOL_FOR, can_do, kind_of
 
 PENDING = 'Pending'
 QUEUED = 'Queued'        # claimed by a busy robot as its next task
@@ -388,11 +388,16 @@ class Allocator:
 
     # -- the auction ----------------------------------------------------
 
+    def _can(self, r: RobotView, task: TaskRecord) -> bool:
+        return can_do(r.id, task.kind, self.cfg.typed_fleet > 0)
+
     def _bid(self, r: RobotView, task: TaskRecord):
         """(cost, need) for robot r doing `task`, or None if r may not take it.
         An idle robot starts from where it is. A busy robot (queue_ahead) starts from
         where its current task ends, after `eta` seconds; its battery must cover the
         rest of the current task *and* this one."""
+        if not self._can(r, task):
+            return None                          # typed fleet: wrong tool for this kind of task
         gave_back_at = task.refused.get(r.id)
         if gave_back_at is not None and r.battery < gave_back_at + self.cfg.retry_gain:
             return None                          # this robot already found the task too expensive
@@ -456,13 +461,16 @@ class Allocator:
 
             label = kind_of(task.kind).label
             if best is None:
-                if any(r.battery >= self.cfg.battery_max - 1.0 for r in idle) and task.legs == 1 \
+                if any(r.battery >= self.cfg.battery_max - 1.0 and self._can(r, task) for r in idle) \
+                        and task.legs == 1 \
                         and self._try_relay(task, events):
                     continue                     # a full robot can't: waiting won't help, splitting will
+                capable = [r for r in idle if self._can(r, task)]
                 if idle and not task.deferred:
                     task.deferred = True
-                    events.append(('deferred', -1, task.id,
-                                   f'{label} T{task.id} waiting: no idle robot has the battery for it'))
+                    why = ('no idle robot has the battery for it' if capable else
+                           f'no idle robot has a {TOOL_FOR[kind_of(task.kind).name]}')
+                    events.append(('deferred', -1, task.id, f'{label} T{task.id} waiting: {why}'))
                 continue
 
             task.assigned_to = best.id

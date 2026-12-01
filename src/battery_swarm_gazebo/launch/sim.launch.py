@@ -101,7 +101,7 @@ def _build(context, *_):
              parameters=[{'auto_gen_rate': float(arg('auto_gen_rate')), 'state_file': arg('state_file'),
                           **over, **sim}]),
         Node(package='battery_swarm', executable='dashboard_node', name='dashboard', output='screen',
-             parameters=[{'port': int(arg('port')), 'sim_speed': 1.0, **sim}]),
+             parameters=[{'port': int(arg('port')), 'sim_speed': 1.0, **over, **sim}]),
     ]
     spawn, controllers, stacks = [], [], []
     for r in paths['robots']:

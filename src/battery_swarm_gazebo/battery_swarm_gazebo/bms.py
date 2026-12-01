@@ -21,6 +21,7 @@ from nav_msgs.msg import Odometry
 from sensor_msgs.msg import BatteryState
 
 from battery_swarm.core.config import SwarmConfig
+from battery_swarm.core.energy import charge_rate
 from battery_swarm.core.tasks import KINDS
 from battery_swarm.ros_params import load_config
 from swarm_interfaces.msg import BatteryOverride, RobotState
@@ -98,7 +99,7 @@ class Bms(Node):
         charging = self._charging()
         before = self.soc
         if charging:
-            self.soc = min(c.battery_max, self.soc + c.charge_rate * dt)
+            self.soc = min(c.battery_max, self.soc + charge_rate(c, self.soc) * dt)
         elif self.soc > 0:
             load = c.loaded_drain if self.carrying else 1.0
             used = moved * c.energy_per_unit * self.drain * self.mission * load
